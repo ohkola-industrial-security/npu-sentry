@@ -80,6 +80,17 @@ SCRATCH_DIRS = ("/tmp/", "/dev/shm/", "/var/tmp/", str(HOME / "Downloads") + "/"
                 str(HOME / ".cache") + "/")
 
 
+def _ephemeral_range():
+    try:
+        lo, hi = open("/proc/sys/net/ipv4/ip_local_port_range").read().split()
+        return int(lo), int(hi)
+    except (OSError, ValueError):
+        return 32768, 60999
+
+
+EPHEMERAL = _ephemeral_range()
+
+
 def collect_listeners(c):
     docker = docker_bindings()
     cur = {}
@@ -96,6 +107,13 @@ def collect_listeners(c):
             # Loopback ports churn (browsers, dev servers); key by program only.
             key = f"loopback {proto} {name}"
             cur[key] = {"proto": proto, "local": local, "process": name, "exposed": False}
+        elif proto == "udp" and port.isdigit() and EPHEMERAL[0] <= int(port) <= EPHEMERAL[1]:
+            # Kernel-assigned UDP ports (WebRTC, QUIC, DNS clients) churn on every call;
+            # key by program so only a new program doing it is reported.
+            exe = exe_of(pid) if pid else None
+            key = f"ephemeral udp {name}"
+            cur[key] = {"proto": proto, "local": local, "process": name, "exposed": False,
+                        "ephemeral": True, "exe": exe}
         else:
             key = f"{proto} {host}:{port} {name}"
             cur[key] = {"proto": proto, "local": local, "process": name, "exposed": True,
@@ -106,6 +124,11 @@ def collect_listeners(c):
             sev = 3 if d["proto"] == "tcp" else 2
             store.add_event(c, "sockets", "listener", key,
                             f"new network-exposed listener {d['proto']} {d['local']} ({d['process']})",
+                            d, sev)
+        elif d.get("ephemeral"):
+            sev = 3 if d.get("exe") and d["exe"].startswith(SCRATCH_DIRS) else 1
+            store.add_event(c, "sockets", "listener", key,
+                            f"new program with kernel-assigned UDP ports: {d['process']} ({d['local']})",
                             d, sev)
         else:
             store.add_event(c, "sockets", "listener", key,
@@ -385,6 +408,12 @@ PAC = "/var/log/pacman.log"
 PAC_RE = re.compile(r"\[ALPM\] (installed|removed|upgraded|downgraded) (\S+) \((.*)\)")
 
 
+def same_file(saved_identity, st):
+    """Inode match only: btrfs subvolumes (e.g. /var/log on @log) get a new st_dev per boot.
+    The content checkpoint guards against inode reuse."""
+    return bool(saved_identity) and saved_identity[-1] == st.st_ino
+
+
 def pacman_checkpoint(f, offset):
     f.seek(max(0, offset - 256))
     return hashlib.sha256(f.read(min(256, offset))).hexdigest()
@@ -427,19 +456,19 @@ def collect_pacman(c):
 
         if saved is not None:
             old_offset = saved["offset"]
-            if saved["identity"] == identity and old_offset <= info.st_size and (
+            if same_file(saved["identity"], info) and old_offset <= info.st_size and (
                     pacman_checkpoint(current, old_offset) == saved["checkpoint"]):
                 offset = old_offset
             else:
                 recovered = False
-                if saved["identity"] != identity:
+                if not same_file(saved["identity"], info):
                     for candidate in sorted(glob.glob(glob.escape(PAC) + ".*")):
                         if not os.path.isfile(candidate):
                             continue
                         with os.fdopen(os.open(candidate, os.O_RDONLY | os.O_NONBLOCK), "rb") as rotated:
                             old = os.fstat(rotated.fileno())
                             if (stat.S_ISREG(old.st_mode)
-                                    and [old.st_dev, old.st_ino] == saved["identity"]
+                                    and same_file(saved["identity"], old)
                                     and old_offset <= old.st_size
                                     and pacman_checkpoint(rotated, old_offset) == saved["checkpoint"]):
                                 ingest(rotated, old_offset)

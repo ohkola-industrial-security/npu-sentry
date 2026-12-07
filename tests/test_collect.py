@@ -105,6 +105,50 @@ class Files(Base):
         self.assertIn("not diffed", detail)
 
 
+class Listeners(Base):
+    SS = {
+        "learn": 'udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi",pid=1,fd=1))\n',
+        "chrome": ('udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi",pid=1,fd=1))\n'
+                   'udp UNCONN 0 0 172.18.0.1:58120 0.0.0.0:* users:(("chrome",pid=2,fd=1))\n'
+                   'udp UNCONN 0 0 10.255.255.161:33960 0.0.0.0:* users:(("chrome",pid=2,fd=2))\n'),
+        "chrome2": ('udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi",pid=1,fd=1))\n'
+                    'udp UNCONN 0 0 172.18.0.1:41000 0.0.0.0:* users:(("chrome",pid=2,fd=1))\n'),
+        "fixed": ('udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi",pid=1,fd=1))\n'
+                  'udp UNCONN 0 0 0.0.0.0:9999 0.0.0.0:* users:(("evil",pid=3,fd=1))\n'),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.orig = (collect.run, collect.exe_of, collect.docker_bindings, collect.EPHEMERAL)
+        collect.exe_of = lambda pid: "/opt/google/chrome/chrome"
+        collect.docker_bindings = lambda: {}
+        collect.EPHEMERAL = (32768, 60999)
+
+    def tearDown(self):
+        collect.run, collect.exe_of, collect.docker_bindings, collect.EPHEMERAL = self.orig
+        super().tearDown()
+
+    def poll(self, name):
+        collect.run = lambda cmd, **kw: self.SS[name]
+        collect.collect_listeners(self.c)
+
+    def test_ephemeral_udp_keyed_by_program(self):
+        self.poll("learn")
+        self.poll("chrome")
+        self.poll("chrome2")  # new random ports from the same program: no new alert
+        rows = [(s, summ) for _, s, summ, _ in self.events("listener")]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], 1)
+        self.assertIn("kernel-assigned UDP", rows[0][1])
+
+    def test_fixed_udp_port_still_alerts(self):
+        self.poll("learn")
+        self.poll("fixed")
+        (_, sev, summ, _), = self.events("listener")
+        self.assertEqual(sev, 2)
+        self.assertIn("0.0.0.0:9999", summ)
+
+
 class Pacman(Base):
     def setUp(self):
         super().setUp()
@@ -119,6 +163,20 @@ class Pacman(Base):
         collect.collect_pacman(self.c)
         summaries = [s for _, _, s, _ in self.events("package")]
         self.assertEqual(summaries, ["package installed: newpkg (2-1)"])
+
+    def test_device_number_change_is_not_a_new_log(self):
+        # btrfs subvolumes get a different st_dev after a reboot; that must not replay the log
+        store.kv_set(self.c, "pacman_offset", self.log.stat().st_size)
+        collect.collect_pacman(self.c)
+        pos = store.kv_get(self.c, "pacman_position")
+        pos["identity"][0] += 1000
+        store.kv_set(self.c, "pacman_position", pos)
+        with open(self.log, "a") as f:
+            f.write("[2026-12-07T10:00:00+0000] [ALPM] installed afterboot (1-1)\n")
+        collect.collect_pacman(self.c)
+        self.assertEqual([s for _, _, s, _ in self.events("package")],
+                         ["package installed: afterboot (1-1)"])
+        self.assertEqual(self.events("stream_gap"), [])
 
     def test_legacy_offset_past_end_starts_at_end(self):
         store.kv_set(self.c, "pacman_offset", 10 ** 9)
