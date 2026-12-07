@@ -1,0 +1,8 @@
+id: suid-binary
+description: New setuid/setgid binary
+sql: SELECT path, username, groupname, permissions FROM suid_bin
+severity: 2
+mode: new
+key: [path]
+summary: "new setuid/setgid binary {path} (owner {username}, {permissions})"
+interval: 3600

@@ -1,0 +1,10 @@
+id: ld-preload-env
+description: Process started with LD_PRELOAD set (library injection)
+sql: >
+  SELECT e.pid, p.name, e.value
+  FROM process_envs e JOIN processes p USING (pid)
+  WHERE e.key = 'LD_PRELOAD'
+severity: 3
+mode: new
+key: [name, value]
+summary: "{name} runs with LD_PRELOAD={value}"

@@ -1,0 +1,7 @@
+id: kernel-module
+description: Kernel module loaded that was not seen before
+sql: SELECT name, size, status FROM kernel_modules
+severity: 1
+mode: new
+key: [name]
+summary: "kernel module {name} loaded for the first time"

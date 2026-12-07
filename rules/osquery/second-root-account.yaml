@@ -1,0 +1,8 @@
+id: second-root-account
+description: Account other than root with uid 0
+sql: SELECT username, uid, shell FROM users WHERE uid = 0 AND username != 'root'
+severity: 3
+mode: always
+key: [username]
+summary: "account {username} has uid 0"
+interval: 900

@@ -1,0 +1,9 @@
+id: crontab-entry
+description: New crontab entry
+sql: SELECT path, minute, hour, day_of_month, month, day_of_week, command FROM crontab
+severity: 2
+mode: new
+key: [path, command]
+summary: "new cron job in {path}: {command}"
+interval: 900
+root: true

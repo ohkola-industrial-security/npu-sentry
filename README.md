@@ -31,6 +31,58 @@ The first snapshot of each kind is learned silently as the baseline (so services
 exist when it starts do not alert). Stream collectors resume
 from a saved cursor/offset, so events during sleep are caught up.
 
+## osquery rule packs (v0.2)
+
+Detections can also be written as [osquery](https://osquery.io) SQL, one YAML file per rule,
+in `rules/osquery/` (packaged) or `~/.config/npu-sentry/rules/osquery/` (yours; same `id`
+overrides a packaged rule):
+
+```yaml
+id: tmp-exec
+description: Process running from a scratch or download directory
+sql: >
+  SELECT pid, name, path, cmdline FROM processes
+  WHERE path LIKE '/tmp/%' OR path LIKE '/dev/shm/%' OR path LIKE '%/Downloads/%'
+severity: 3          # 0 info .. 3 high; a rule-high can never be lowered by the model
+mode: new            # new: learn silently, then alert on unseen rows | always: alert on any row
+key: [path]          # columns identifying a finding (default: all)
+summary: "{name} running from {path}"
+interval: 60         # seconds (default 300)
+realert: 21600       # 'always' mode re-alert window (default 6 h)
+root: false          # only useful when run by root
+```
+
+The packaged pack has 16 rules: programs in /tmp or Downloads (running, listening,
+connecting), reverse-shell pattern, deleted binaries, LD_PRELOAD, SSH authorized keys,
+extra uid-0 accounts, new users, setuid binaries, kernel modules, systemd units outside
+package directories, browser extensions, and (root) sudoers, crontab and privileged containers.
+`python3 -m npu_sentry rules` lists them; `rules --run <id>` runs one now.
+
+### Two ways to run them
+
+**Privileged (recommended).** `osqueryd` runs the rules as a root system service; npu-sentry
+stays unprivileged and only reads the results log. The root side has no model and no
+network access; the model side never gets root. `new` rules become osquery *differential*
+queries, `always` rules *snapshot* queries.
+
+```
+sudo pacman -S osquery
+python3 -m npu_sentry osquery-config | sudo tee /etc/osquery/osquery.conf >/dev/null
+sudo setfacl -m u:$USER:rx /var/log/osquery
+sudo setfacl -d -m u:$USER:r /var/log/osquery     # results log readable by you only
+sudo systemctl enable --now osqueryd
+python3 -m npu_sentry rules                        # should say: mode: osqueryd results log
+```
+
+Re-run the `osquery-config | sudo tee` step after changing rules; npu-sentry raises an alert
+if the installed config no longer matches the rules.
+
+**Unprivileged fallback.** If there is no osqueryd results log but `osqueryi` is installed,
+npu-sentry runs the non-root rules itself as your user (it sees only your own processes).
+
+Avoid giving yourself `sudo osqueryi` instead: osquery can read any file, so that is
+equivalent to passwordless root read access.
+
 ## Safety rules
 
 - Log text is untrusted. It is passed to the model as data; the model has no tools and its
@@ -63,11 +115,13 @@ the user manager only picks that up after a full logout or reboot.
 
 Linux with an AMD Ryzen AI (XDNA 2) NPU, the in-kernel `amdxdna` driver, FastFlowLM and a
 matched XRT + `xrt-plugin-amdxdna` pair; Python 3.11+, `ss`, `nmcli`, `notify-send`.
+Optional: `osquery` and `python-yaml` for the osquery rule packs.
 Read access to the system journal (e.g. membership of `wheel`/`systemd-journal`).
 
 ## Testing
 
 ```
+python3 -m unittest discover -s tests -t .
 NPU_SENTRY_STATE=/tmp/sentry-test python3 -m tests.inject_synthetic
 NPU_SENTRY_STATE=/tmp/sentry-test NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
 ```

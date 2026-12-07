@@ -1,0 +1,13 @@
+id: scratch-dir-socket
+description: Program in a scratch directory with an open network connection
+sql: >
+  SELECT p.pid, p.name, p.path, s.remote_address, s.remote_port
+  FROM process_open_sockets s JOIN processes p USING (pid)
+  WHERE s.remote_port != 0
+    AND (p.path LIKE '/tmp/%' OR p.path LIKE '/dev/shm/%' OR p.path LIKE '/var/tmp/%'
+         OR p.path LIKE '%/Downloads/%')
+severity: 3
+mode: always
+key: [path, remote_address, remote_port]
+summary: "{name} from {path} connected to {remote_address}:{remote_port}"
+interval: 60

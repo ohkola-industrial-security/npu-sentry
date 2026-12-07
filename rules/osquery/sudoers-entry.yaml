@@ -1,0 +1,9 @@
+id: sudoers-entry
+description: New sudoers rule
+sql: SELECT source, header, rule_details FROM sudoers
+severity: 3
+mode: new
+key: [source, header, rule_details]
+summary: "new sudoers rule in {source}: {header} {rule_details}"
+interval: 900
+root: true

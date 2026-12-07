@@ -1,0 +1,10 @@
+id: browser-extension
+description: New Chromium-family browser extension
+sql: >
+  SELECT u.username, e.browser_type, e.name, e.identifier, e.version, e.permissions
+  FROM users u JOIN chrome_extensions e USING (uid)
+severity: 2
+mode: new
+key: [username, browser_type, identifier]
+summary: "new {browser_type} extension for {username}: {name} ({identifier})"
+interval: 1800

@@ -1,0 +1,9 @@
+id: privileged-container
+description: Docker container running privileged
+sql: SELECT id, name, image, privileged FROM docker_containers WHERE privileged = 1
+severity: 2
+mode: new
+key: [name, image]
+summary: "privileged container {name} ({image})"
+interval: 600
+root: true

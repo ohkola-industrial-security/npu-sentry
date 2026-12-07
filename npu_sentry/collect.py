@@ -404,8 +404,17 @@ def collect_journal(c):
 
 # ---------------------------------------------------------------- main loop
 
+def collect_osquery(c):
+    try:
+        import yaml  # noqa: F401  optional: osquery rules need python-yaml
+    except ImportError:
+        return
+    from . import osq
+    osq.collect_osquery(c)
+
+
 COLLECTORS = [collect_journal, collect_pacman, collect_listeners, collect_outbound,
-              collect_files, collect_usb, collect_wifi]
+              collect_files, collect_usb, collect_wifi, collect_osquery]
 
 
 def once():

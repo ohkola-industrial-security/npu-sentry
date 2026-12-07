@@ -1,0 +1,7 @@
+id: deleted-binary
+description: Process whose executable was deleted from disk (fileless or replaced by an upgrade)
+sql: SELECT pid, name, path FROM processes WHERE on_disk = 0 AND path != ''
+severity: 2
+mode: new
+key: [name, path]
+summary: "{name} is running from a deleted binary ({path}); benign after package upgrades until restart"

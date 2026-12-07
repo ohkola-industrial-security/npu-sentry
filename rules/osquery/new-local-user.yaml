@@ -1,0 +1,8 @@
+id: new-local-user
+description: New local user account
+sql: SELECT username, uid, shell, directory FROM users
+severity: 2
+mode: new
+key: [username, uid]
+summary: "new local account {username} (uid {uid}, shell {shell})"
+interval: 900
