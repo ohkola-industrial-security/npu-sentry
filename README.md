@@ -22,14 +22,15 @@ collectors (30 s) ──► SQLite (~/.local/state/npu-sentry/sentry.db)
 | journal | `journalctl -o json --after-cursor` | ufw blocks, sudo use/failures, auth failures, sshd, polkit, unit failures, coredumps |
 | pacman | `/var/log/pacman.log` offset | installs/removals; upgrades as one batch |
 | listeners | `ss -tulnp` + `docker-proxy` args | new network-exposed listeners (high), new loopback programs (info) |
-| outbound | `ss -tunp state established` | first connection per program+port; exe in /tmp, Downloads, ~/.cache = high |
-| files | sha256 + diff of persistence paths | ssh keys, PAM, ld.so.preload, systemd units, autostart, shell rc, Hyprland config |
+| outbound | `ss -tunp state established` | first connection per program, executable path, and peer port; exe in /tmp, Downloads, ~/.cache = high |
+| files | full-file SHA-256 + line change counts for persistence paths | ssh keys, PAM, ld.so.preload, systemd units, autostart, shell rc, Hyprland config |
 | usb | `/sys/bus/usb/devices` | new devices; keyboard-class = medium |
 | wifi | `nmcli` | new network / AP; known SSID changing security type = high |
 
 The first snapshot of each kind is learned silently as the baseline (so services that already
-exist when it starts do not alert). Stream collectors resume
-from a saved cursor/offset, so events during sleep are caught up.
+exist when it starts do not alert). Stream collectors resume from a saved journal cursor or a
+log position tied to the file identity. Detected gaps and failed probes are visible in triage
+and status.
 
 ## osquery rule packs (v0.2)
 
@@ -87,7 +88,11 @@ equivalent to passwordless root read access.
 
 - Log text is untrusted. It is passed to the model as data; the model has no tools and its
   output only sets a severity and a one-line reason (HTML-escaped before notifying).
-- Rule-high (3) items can never be lowered by the model.
+- Model ratings cannot lower a rule severity. Investigation notes use fixed assessment text.
+- Notifications are queued in SQLite and retried on subsequent triage runs after delivery errors.
+- The state directory is private to the service user. File monitoring retains fingerprints
+  and change counts instead of new raw snapshots and diffs. Historical database data is
+  retained and protected by the same directory permissions.
 - If the NPU service is down, rule severities are used and alerts still fire.
 
 ## Install

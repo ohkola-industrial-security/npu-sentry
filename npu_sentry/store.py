@@ -29,6 +29,10 @@ create table if not exists baseline(
   primary key(kind, key)
 );
 create table if not exists kv(k text primary key, v text);
+create table if not exists notification_queue(
+  id integer primary key,
+  payload text not null
+);
 create table if not exists filehash(path text primary key, sha text, content text, ts real);
 """
 
@@ -36,8 +40,32 @@ create table if not exists filehash(path text primary key, sha text, content tex
 SEV_NAMES = {0: "info", 1: "low", 2: "medium", 3: "high"}
 
 
+def private_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.getuid():
+        raise PermissionError(f"state directory must be owned by this user: {path}")
+    path.chmod(0o700)
+
+
+def private_file(path):
+    if path.is_symlink():
+        raise PermissionError(f"state file must not be a symlink: {path}")
+    try:
+        path.chmod(0o600)
+    except FileNotFoundError:
+        pass
+
+
 def connect():
-    STATE.mkdir(parents=True, exist_ok=True)
+    private_dir(STATE)
+    for name in ("sentry.db", "sentry.db-wal", "sentry.db-shm", "triage.jsonl"):
+        private_file(STATE / name)
+    reports = STATE / "reports"
+    if reports.exists() or reports.is_symlink():
+        private_dir(reports)
+        for report in reports.glob("*.md"):
+            private_file(report)
+    (STATE / "sentry.db").touch(mode=0o600, exist_ok=True)
     c = sqlite3.connect(STATE / "sentry.db", timeout=30)
     c.execute("pragma journal_mode=wal")
     c.executescript(SCHEMA)
@@ -54,11 +82,26 @@ def kv_set(c, k, v):
               (k, json.dumps(v)))
 
 
+def encode_detail(detail):
+    if detail is None:
+        return None
+    encoded = json.dumps(detail)
+    if len(encoded) <= 4000:
+        return encoded
+    # Reserve room for JSON escaping and the truncation marker.
+    preview = encoded[:3000]
+    while True:
+        bounded = json.dumps({"truncated": True, "preview": preview})
+        if len(bounded) <= 4000:
+            return bounded
+        preview = preview[:len(preview) * 3 // 4]
+
+
 def add_event(c, source, kind, key, summary, detail=None, rule_sev=0):
     c.execute(
         "insert into events(ts,source,kind,key,summary,detail,rule_sev) values(?,?,?,?,?,?,?)",
         (time.time(), source, kind, key[:500], summary[:500],
-         json.dumps(detail)[:4000] if detail is not None else None, int(rule_sev)),
+         encode_detail(detail), int(rule_sev)),
     )
 
 

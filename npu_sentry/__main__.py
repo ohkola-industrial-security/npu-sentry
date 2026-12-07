@@ -16,6 +16,12 @@ def status(hours):
     print(f"last collect: {fmt(last_c)}   last triage: {fmt(last_t)}")
     pend = c.execute("select count(*) from events where triaged=0").fetchone()[0]
     print(f"untriaged events: {pend}")
+    pending = c.execute("select count(*) from notification_queue").fetchone()[0]
+    print(f"pending notifications: {pending}")
+    for collector in collect.COLLECTORS:
+        health = store.kv_get(c, f"collector_health:{collector.__name__}", {})
+        if health and not health["ok"]:
+            print(f"  {health['error']}")
     print(f"\nby severity, last {hours}h:")
     for sev, n in c.execute("select coalesce(sev,-1), count(*) from events where ts>? group by 1 order by 1 desc",
                             (since,)):
