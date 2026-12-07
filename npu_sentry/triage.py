@@ -27,7 +27,20 @@ MAX_GROUPS = 40
 NOTIFY_MIN = int(os.environ.get("NPU_SENTRY_NOTIFY_MIN", "2"))
 # How long to wait for FLM to start answering (it takes a few seconds to load the model
 # after a boot or restart) before falling back to rule severities.
-FLM_WAIT = float(os.environ.get("NPU_SENTRY_FLM_WAIT", "60"))
+def _seconds(name, default):
+    """Read a non-negative number of seconds; a bad value must not stop triage (alerts)."""
+    raw = os.environ.get(name)
+    try:
+        value = float(raw) if raw is not None else default
+        if 0 <= value < float("inf"):  # also rejects nan; inf would hold alerts forever
+            return value
+    except ValueError:
+        pass
+    print(f"ignoring invalid {name}={raw!r}; using {default}")
+    return default
+
+
+FLM_WAIT = _seconds("NPU_SENTRY_FLM_WAIT", 60.0)
 
 OWNER_CONTEXT = os.environ.get(
     "NPU_SENTRY_CONTEXT",

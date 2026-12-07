@@ -41,6 +41,15 @@ class WaitForFlm(unittest.TestCase):
             self.assertFalse(triage.wait_for_flm(timeout=0, sleep=lambda s: None))
 
 
+class Settings(unittest.TestCase):
+    def test_bad_wait_value_falls_back(self):
+        for raw in ("60s", "-5", "nan", "inf", ""):
+            with mock.patch.dict(os.environ, {"NPU_SENTRY_FLM_WAIT": raw}):
+                self.assertEqual(triage._seconds("NPU_SENTRY_FLM_WAIT", 60.0), 60.0, raw)
+        with mock.patch.dict(os.environ, {"NPU_SENTRY_FLM_WAIT": "15"}):
+            self.assertEqual(triage._seconds("NPU_SENTRY_FLM_WAIT", 60.0), 15.0)
+
+
 class RulesOnlyFallback(unittest.TestCase):
     def setUp(self):
         self.c = store.connect()
