@@ -1,10 +1,11 @@
 pkgname=npu-sentry
 pkgver=0.3.1
-pkgrel=1
+pkgrel=2
 pkgdesc='Local host security monitoring and FastFlowLM triage for AMD Ryzen AI'
 arch=('x86_64')
 url='https://github.com/ohkola-industrial-security/npu-sentry'
 license=('Apache-2.0')
+options=('!debug' '!strip')  # pure Python: nothing to strip, no debug package
 depends=('python' 'python-yaml' 'systemd' 'iproute2' 'procps-ng' 'libnotify'
          'fastflowlm' 'xrt-plugin-amdxdna')
 optdepends=('networkmanager: Wi-Fi access point and security monitoring'

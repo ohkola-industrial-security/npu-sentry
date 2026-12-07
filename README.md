@@ -144,7 +144,8 @@ From the checkout, as your ordinary user:
 ```sh
 sudo pacman -S --needed base-devel
 flm pull qwen3-it:4b        # skip if already installed
-./install.sh                # makepkg --syncdeps --install, then enables and restarts the user units
+./install.sh                # moves old checkout units aside, makepkg --syncdeps --install,
+                            # then enables and restarts the packaged user units
 ./privileged-setup.sh       # optional: osqueryd, auditd, memlock (shows and runs each sudo step)
 ```
 
@@ -176,7 +177,10 @@ npu-sentry rules            # should say: mode: osqueryd results log
 ### Migrate from the checkout-based service install
 
 Earlier versions wrote units to `~/.config/systemd/user` pointing at the checkout. Those
-shadow the packaged units, so move them out of the way first:
+shadow the packaged units. `./install.sh` stops them and moves them to
+`~/.local/state/npu-sentry-legacy-units/<date>/` automatically (drop-ins in `*.d/` are kept),
+and refuses to start if any unit still loads from outside `/usr/lib/systemd/user`.
+To do it by hand instead:
 
 ```sh
 systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
