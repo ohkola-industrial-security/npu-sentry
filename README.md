@@ -95,16 +95,38 @@ equivalent to passwordless root read access.
   retained and protected by the same directory permissions.
 - If the NPU service is down, rule severities are used and alerts still fire.
 
-## Install
+## Install on Arch Linux
 
 ```
 ./install.sh            # writes systemd/* to ~/.config/systemd/user (pointing at this checkout),
                         # enables and restarts them; re-run after updating the code
 npu-sentry status:      python3 -m npu_sentry status [--hours 24]
+### Requirements
+
+- Arch Linux on x86-64, a supported AMD Ryzen AI NPU, and a working `amdxdna`
+  driver and firmware. See [FastFlowLM's Linux setup guide](https://fastflowlm.com/docs/install_lin/)
+  for hardware, kernel, firmware, and device access requirements.
+- The package requires `fastflowlm` and `xrt-plugin-amdxdna`, along with
+  Python, systemd, iproute2, procps-ng, and libnotify. Arch's [FastFlowLM package](https://archlinux.org/packages/extra/x86_64/fastflowlm/)
+  supplies `/usr/bin/flm`. Install NetworkManager if you want the Wi-Fi collector.
+- A desktop notification daemon on the same user session is required for pop-ups.
+  Collection and database status work independently of pop-up delivery.
+- The serving user needs the `qwen3-it:4b` model in their FastFlowLM cache. Model
+  weights are downloaded separately and are reused if they are already present.
+
+### Build and install
+
+From the checkout, as your ordinary user, run:
+
+```sh
+sudo pacman -S --needed base-devel
+makepkg --syncdeps --install
 ```
 
-`flm-sentry.service` needs memlock unlimited (`/etc/security/limits.d/99-amdxdna.conf`);
-the user manager only picks that up after a full logout or reboot.
+`./install.sh` runs the same build and install command. To build an archive
+without installing, run `makepkg` once the dependencies are present.
+The package installs `/usr/bin/npu-sentry` and user units in
+`/usr/lib/systemd/user`. It leaves service activation and model setup to each user.
 
 ## Configuration (environment variables)
 
@@ -125,11 +147,126 @@ Optional: `osquery` and `python-yaml` for the osquery rule packs.
 Read access to the system journal (e.g. membership of `wheel`/`systemd-journal`).
 
 ## Testing
+### Migrate from the checkout-based service install
 
+If you used the old installer, stop and disable its units first. Move the old
+unit files out of the systemd user unit search path so they cannot shadow the
+packaged copies. Keep any custom settings as drop-ins.
+
+```sh
+systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
+systemctl --user stop npu-sentry-triage.service
+mkdir -p ~/.local/state/npu-sentry-legacy-units
+for unit in flm-sentry.service npu-sentry-collect.service npu-sentry-triage.service npu-sentry-triage.timer; do
+    if [ -f "$HOME/.config/systemd/user/$unit" ]; then
+        mv -i "$HOME/.config/systemd/user/$unit" "$HOME/.local/state/npu-sentry-legacy-units/"
+    fi
+done
+systemctl --user daemon-reload
+systemctl --user show -p FragmentPath npu-sentry-collect.service
 ```
 python3 -m unittest discover -s tests -t .
 NPU_SENTRY_STATE=/tmp/sentry-test python3 -m tests.inject_synthetic
 NPU_SENTRY_STATE=/tmp/sentry-test NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
+
+The reported fragment should be under `/usr/lib/systemd/user/`. The package
+continues using `~/.local/state/npu-sentry`, so the event database and baselines
+carry over. On the first run, the legacy pacman offset is replaced with a
+file-identity checkpoint and the current package log is replayed.
+
+### Prepare FastFlowLM and start monitoring
+
+Run the following as the desktop user who will run the services:
+
+```sh
+flm validate
+flm list --filter installed
+flm pull qwen3-it:4b
+systemctl --user daemon-reload
+systemctl --user enable --now flm-sentry.service npu-sentry-collect.service npu-sentry-triage.timer
+```
+
+Skip the pull if the model is already installed. FastFlowLM listens on
+`127.0.0.1:52625` with CORS disabled. If you already run an FLM instance on
+that port with the same model, leave `flm-sentry.service` disabled and use
+the existing instance. The collector and timer can start independently.
+
+Verify the listener, timers, and first collection pass:
+
+```sh
+curl -fsS http://127.0.0.1:52625/v1/models
+systemctl --user list-timers npu-sentry-triage.timer
+systemctl --user start npu-sentry-triage.service
+npu-sentry status --hours 24
+```
+
+## Operating the monitor
+
+- The collector learns its first successful snapshot silently, then polls every
+  30 seconds. Journal and package streams start at their current end on a fresh
+  installation. Triage runs every five minutes and uses rules if FLM is unavailable.
+- Use `npu-sentry status --hours 24` to see collector health, pending
+  notifications, last-run times, and recent alerts. Run
+  `systemctl --user start npu-sentry-triage.service` for an immediate pass.
+- State lives in `~/.local/state/npu-sentry`. It includes `sentry.db`,
+  `triage.jsonl`, and optional reports under `reports/`. When taking a backup,
+  stop collection and triage first and copy the entire state directory.
+- If a local OpenAI-compatible secondary model is already listening at
+  `http://127.0.0.1:8080/v1`, high alerts can generate an investigation note.
+  The package does not start a secondary server.
+
+### Configure or troubleshoot
+
+Edit the triage service with `systemctl --user edit npu-sentry-triage.service`.
+For example, to deliver desktop notifications only for high alerts, add:
+
+```ini
+[Service]
+Environment=NPU_SENTRY_NOTIFY_MIN=3
+```
+
+The default is `2` (medium and high). The service also accepts
+`NPU_SENTRY_FLM`, `NPU_SENTRY_MODEL`, and `NPU_SENTRY_BIG` for the
+primary API base URL, primary model tag, and secondary API base URL. If you
+change the served FLM model or port, update both its service and the triage
+settings. Keep the API URLs on loopback to keep event data on this machine.
+
+```sh
+journalctl --user -u flm-sentry.service -b
+journalctl --user -u npu-sentry-collect.service -u npu-sentry-triage.service -b
+notify-send 'NPU Sentry' 'Desktop notification test'
+```
+
+- If `flm validate` fails, check NPU device access, the kernel driver,
+  firmware, and the XRT plugin against the [Linux setup guide](https://fastflowlm.com/docs/install_lin/).
+- If systemd reports a limit error starting FLM, check
+  `systemctl --user show flm-sentry.service -p LimitMEMLOCK`. FLM's unit
+  requests unlimited locked memory; the user manager needs a sufficiently high
+  hard limit. A host PAM limits change requires a fresh login session or reboot.
+- If the system journal appears incomplete, run `journalctl -n 20` as the
+  service user to check access. The collector can only see entries readable by
+  that user.
+- If events are recorded but alerts remain queued, check the desktop notification
+  daemon and the triage journal. Delivery is retried on later passes.
+
+### Stop or uninstall
+
+```sh
+systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
+systemctl --user stop npu-sentry-triage.service
+sudo pacman -R npu-sentry
+systemctl --user daemon-reload
+```
+
+Your event database, model cache, and user drop-ins remain available after removal.
+
+## Testing from the checkout
+
+```sh
+test_state=$(mktemp -d)
+NPU_SENTRY_STATE="$test_state" python3 -m tests.inject_synthetic
+NPU_SENTRY_STATE="$test_state" NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
+NPU_SENTRY_STATE="$test_state" python3 -m npu_sentry status
 ```
 
 ## auditd (v0.3)

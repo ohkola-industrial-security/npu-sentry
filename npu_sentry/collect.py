@@ -303,8 +303,11 @@ def collect_usb(c):
 
 
 def collect_wifi(c):
-    out = run(["nmcli", "-t", "-f", "ACTIVE,SSID,BSSID,SECURITY", "dev", "wifi", "list",
-               "--rescan", "no"])
+    try:
+        out = run(["nmcli", "-t", "-f", "ACTIVE,SSID,BSSID,SECURITY", "dev", "wifi", "list",
+                   "--rescan", "no"])
+    except FileNotFoundError:
+        return
     nets, secs = {}, {}
     for line in out.splitlines():
         f = [x.replace("\\:", ":") for x in re.split(r"(?<!\\):", line)]

@@ -3,6 +3,5 @@ Description=npu-sentry NPU triage pass
 
 [Service]
 Type=oneshot
-WorkingDirectory=@REPO@
-ExecStart=/usr/bin/python3 -m npu_sentry triage
+ExecStart=/usr/bin/npu-sentry triage
 Nice=10
