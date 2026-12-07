@@ -1,0 +1,12 @@
+[Unit]
+Description=npu-sentry collectors (local host security events)
+
+[Service]
+WorkingDirectory=%h/src/npu-sentry
+ExecStart=/usr/bin/python3 -m npu_sentry collect --interval 30
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target
