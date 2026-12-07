@@ -132,13 +132,17 @@ def identity(rule, row):
     return "|".join(f"{k}={row.get(k, '')}" for k in cols)[:400]
 
 
-def run_rule(c, rule, now=None, rows=None):
-    """Evaluate one rule and record events. `rows` may be injected for tests."""
+def run_rule(c, rule, now=None, rows=None, learn_first=True):
+    """Evaluate one rule and record events. `rows` may be injected for tests.
+
+    learn_first: learn a 'new' rule's first batch silently. osqueryd does its own baseline
+    (see learn_rows), so its differential rows are passed with learn_first=False.
+    """
     now = now or time.time()
     if rows is None:
         rows = query(rule["sql"])
     kind = f"osq:{rule['id']}"
-    first = rule["mode"] == "new" and not store.seeded(c, kind)
+    first = learn_first and rule["mode"] == "new" and not store.seeded(c, kind)
     emitted = 0
     for row in rows:
         ident = identity(rule, row)
@@ -158,6 +162,14 @@ def run_rule(c, rule, now=None, rows=None):
     if first:
         store.mark_seeded(c, kind)
     return emitted
+
+
+def learn_rows(c, rule, rows):
+    """Record rows as known without alerting (osqueryd's initial results)."""
+    kind = f"osq:{rule['id']}"
+    for row in rows:
+        store.baseline_seen(c, kind, identity(rule, row))
+    store.mark_seeded(c, kind)
 
 
 # ---------------------------------------------------------------- privileged mode (osqueryd)
@@ -212,14 +224,16 @@ def collect_daemon(c, rules, now, day):
         return
     _check_config_current(c, rules, day)
     by_name = {schedule_name(r["id"]): r for r in rules.values()}
-    batches = {}
+    batches, initial = {}, {}
     # osqueryd's filesystem logger writes differential results to *.results.log and
     # snapshot ('always') results to *.snapshots.log; read both.
     for log, k in ((RESULTS_LOG, "osqd_pos"), (snapshots_log(), "osqd_pos_snap")):
         if log.exists() and os.access(log, os.R_OK):
-            _read_log(c, log, k, by_name, batches)
+            _read_log(c, log, k, by_name, batches, initial)
+    for rule_id, rows in initial.items():
+        learn_rows(c, rules[rule_id], rows)
     for rule_id, rows in batches.items():
-        run_rule(c, rules[rule_id], now, rows=rows)
+        run_rule(c, rules[rule_id], now, rows=rows, learn_first=False)
 
 
 def snapshots_log():
@@ -227,7 +241,7 @@ def snapshots_log():
                                RESULTS_LOG.with_name("osqueryd.snapshots.log")))
 
 
-def _read_log(c, log, k, by_name, batches):
+def _read_log(c, log, k, by_name, batches, initial):
     st = log.stat()
     pos = store.kv_get(c, k, {"ino": None, "off": 0})
     if pos["ino"] != st.st_ino or pos["off"] > st.st_size:  # rotated or truncated
@@ -246,7 +260,9 @@ def _read_log(c, log, k, by_name, batches):
             if not rule:
                 continue
             if e.get("action") == "added" and isinstance(e.get("columns"), dict):
-                batches.setdefault(rule["id"], []).append(e["columns"])
+                # counter 0 = osqueryd's first run of this query: its baseline, not news
+                target = initial if rule["mode"] == "new" and e.get("counter") == 0 else batches
+                target.setdefault(rule["id"], []).append(e["columns"])
             elif e.get("action") == "snapshot" and isinstance(e.get("snapshot"), list):
                 batches.setdefault(rule["id"], []).extend(
                     r for r in e["snapshot"] if isinstance(r, dict))

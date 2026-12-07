@@ -124,27 +124,33 @@ def special(c, rtype, f):
                         "auditd stopped (audit events are not being recorded)", f, 2)
 
 
-def process(c, lines):
+HOLD_SECONDS = 2.0
+
+
+def process(c, lines, now=None):
     """lines: list of decoded log lines (complete). Returns number of lines consumed."""
-    groups, order = {}, []
+    now = now or __import__("time").time()
+    groups, order, stamp = {}, [], {}
     line_group = []
     for line in lines:
         m = LINE_RE.match(line)
         if not m:
             line_group.append(None)
             continue
-        rtype, _, serial, rest = m.groups()
+        rtype, ts, serial, rest = m.groups()
         if serial not in groups:
             groups[serial] = []
             order.append(serial)
+            stamp[serial] = float(ts)
         groups[serial].append((rtype, parse_fields(rest)))
         line_group.append(serial)
-    # hold back the last event if it is a syscall event without its EOE record yet
+    # The last event may still be missing records. auditd does not write EOE to the log,
+    # so hold a trailing syscall event only briefly: its records are written together.
     hold = None
     if order:
         last = groups[order[-1]]
         types = {t for t, _ in last}
-        if "SYSCALL" in types and "EOE" not in types:
+        if "SYSCALL" in types and "EOE" not in types and now - stamp[order[-1]] < HOLD_SECONDS:
             hold = order[-1]
     for serial in order:
         if serial == hold:

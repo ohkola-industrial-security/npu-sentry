@@ -157,11 +157,20 @@ class Daemon(unittest.TestCase):
             if partial:
                 f.write(partial)
 
-    def added(self, rule_id, **cols):
-        return {"name": osq.schedule_name(rule_id), "action": "added", "columns": cols}
+    def added(self, rule_id, counter=1, **cols):
+        return {"name": osq.schedule_name(rule_id), "action": "added", "counter": counter,
+                "columns": cols}
+
+    def test_first_differential_row_alerts_when_initial_run_was_empty(self):
+        # osqueryd's first run of tmp-exec found nothing (logged nothing); the first row it
+        # later logs is a real detection and must not be learned as baseline
+        self.write(self.added("d-new", path="/tmp/payload"))
+        osq.collect_daemon(self.c, self.rules, 1000, 0)
+        self.assertEqual(events(self.c, "d-new"), [("/tmp/payload", 3)])
 
     def test_differential_learns_then_alerts(self):
-        self.write(self.added("d-new", path="/a"), self.added("d-new", path="/b"))
+        # counter 0 = osqueryd's initial results for the query: baseline, no alert
+        self.write(self.added("d-new", 0, path="/a"), self.added("d-new", 0, path="/b"))
         osq.collect_daemon(self.c, self.rules, 1000, 0)
         self.assertEqual(events(self.c, "d-new"), [])
         self.write(self.added("d-new", path="/evil"),
@@ -174,7 +183,7 @@ class Daemon(unittest.TestCase):
         # osqueryd writes snapshot results to a separate file next to the results log
         snap = {"name": osq.schedule_name("d-snap"), "action": "snapshot",
                 "snapshot": [{"username": "toor"}]}
-        self.write(self.added("d-new", path="/a"))  # results log exists (daemon mode)
+        self.write(self.added("d-new", 0, path="/a"))  # results log exists (daemon mode)
         self.write(snap, log=osq.snapshots_log())
         osq.collect_daemon(self.c, self.rules, 1000, 0)
         self.assertEqual(events(self.c, "d-snap"), [("toor", 3)])

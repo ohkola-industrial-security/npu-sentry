@@ -70,16 +70,31 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([s for s, _ in self.events()], [1, 2])
 
     def test_incomplete_event_held_back(self):
-        self.append(syscall(4, "npus_priv", "/usr/bin/vim", "vim", syscall_name="openat"),
-                    path(4, "/etc/sudoers"))          # no EOE yet
-        audit.collect_audit(self.c)
-        self.assertEqual(self.events(), [])
-        self.append(eoe(4))
-        audit.collect_audit(self.c)
+        orig = audit.HOLD_SECONDS
+        audit.HOLD_SECONDS = 10 ** 10  # treat the (2025-stamped) event as just written
+        try:
+            self.append(syscall(4, "npus_priv", "/usr/bin/vim", "vim", syscall_name="openat"),
+                        path(4, "/etc/sudoers"))          # no EOE yet
+            audit.collect_audit(self.c)
+            self.assertEqual(self.events(), [])
+            self.append(eoe(4))
+            audit.collect_audit(self.c)
+        finally:
+            audit.HOLD_SECONDS = orig
         ev = self.events()
         self.assertEqual(len(ev), 1)
         self.assertEqual(ev[0][0], 3)
         self.assertIn("/etc/sudoers", ev[0][1])
+
+    def test_trailing_event_without_eoe_released(self):
+        # auditd writes no EOE records to audit.log: the last event of a quiet log must
+        # still be reported once it is older than HOLD_SECONDS, not when the next one comes
+        self.append(syscall(6, "npus_exec_scratch", "/tmp/npus-e2e", "npus-e2e"),
+                    path(6, "/tmp/npus-e2e"))
+        audit.collect_audit(self.c)
+        ev = self.events()
+        self.assertEqual(len(ev), 1)
+        self.assertIn("/tmp/npus-e2e", ev[0][1])
 
     def test_partial_line_not_consumed(self):
         line = syscall(5, "npus_exec_scratch", "/tmp/a", "a")
