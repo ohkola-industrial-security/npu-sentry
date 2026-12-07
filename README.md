@@ -1,6 +1,6 @@
 # npu-sentry
 
-Local-only host security monitor for a single Linux machine. Fixed rules and collectors detect;
+Local-only host security monitor for a single Arch Linux machine. Fixed rules and collectors detect;
 a small model on the Ryzen AI NPU (FastFlowLM) triages; nothing leaves the machine.
 
 ```
