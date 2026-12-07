@@ -84,3 +84,7 @@ NPU_SENTRY_STATE=/tmp/sentry-test NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry 
 - Without root, `ss -p` cannot name other users' / root processes (shown as `?`).
 - In the first test the model's ratings matched the rule severities exactly; it may be
   anchoring on the `rule_severity` field. Worth testing with that field hidden.
+
+## License
+
+Copyright 2026 Iain King. Licensed under the [Apache License, Version 2.0](LICENSE).
