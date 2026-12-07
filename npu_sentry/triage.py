@@ -41,6 +41,7 @@ def _seconds(name, default):
 
 
 FLM_WAIT = _seconds("NPU_SENTRY_FLM_WAIT", 60.0)
+ESCALATE_MAX_TOKENS = 8192
 
 OWNER_CONTEXT = os.environ.get(
     "NPU_SENTRY_CONTEXT",
@@ -164,20 +165,26 @@ def escalate(alerts):
               'Return only a JSON array with one string per alert, chosen from '
               '"routine", "unexpected", or "insufficient".')
     events = [model_context(a, 600) | {"severity": a["sev"]} for a in alerts]
-    body = {"model": "default", "temperature": 0.2, "max_tokens": 3000,
+    # Reasoning models spend most of the budget thinking before the short answer: a 3000
+    # token cap was exhausted on two alerts and the note was silently dropped.
+    body = {"model": "default", "temperature": 0.2, "max_tokens": ESCALATE_MAX_TOKENS,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(events)}]}
     req = urllib.request.Request(f"{BIG}/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=900) as r:
-            text = json.loads(r.read())["choices"][0]["message"]["content"]
-        ratings = json.loads(text)
-        if not isinstance(ratings, list) or len(ratings) != len(alerts):
+            choice = json.loads(r.read())["choices"][0]
+        text = choice["message"].get("content") or ""
+        m = re.search(r"\[.*\]", text, re.S)  # tolerate code fences around the array
+        ratings = json.loads(m.group(0)) if m else None
+        if not isinstance(ratings, list) or len(ratings) != len(alerts) or \
+                any(not isinstance(rating, str) or rating not in assessments for rating in ratings):
+            print(f"investigation note skipped: unusable reply (finish_reason="
+                  f"{choice.get('finish_reason')}, {len(text)} chars of content)")
             return None
-        if any(not isinstance(rating, str) or rating not in assessments for rating in ratings):
-            return None
-    except Exception:
+    except Exception as ex:
+        print(f"investigation note skipped: {type(ex).__name__}: {clean(str(ex), 160)}")
         return None
     d = store.STATE / "reports"
     store.private_dir(d)

