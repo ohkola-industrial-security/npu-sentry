@@ -15,28 +15,36 @@ collectors (30 s) ──► SQLite (~/.local/state/npu-sentry/sentry.db)
                             → ~/.local/state/npu-sentry/reports/*.md
 ```
 
-## Collectors (phase 1, no root)
+## Collectors (no root)
 
 | Collector | Source | Detects |
 |---|---|---|
-| journal | `journalctl -o json --after-cursor` | ufw blocks, sudo use/failures, auth failures, sshd, polkit, unit failures, coredumps |
-| pacman | `/var/log/pacman.log` offset | installs/removals; upgrades as one batch |
+| journal | `journalctl -o json --cursor` | ufw blocks, sudo use/failures, auth failures, sshd, polkit, unit failures, coredumps |
+| pacman | `/var/log/pacman.log` position tied to file identity | installs/removals; upgrades as one batch |
 | listeners | `ss -tulnp` + `docker-proxy` args | new network-exposed listeners (high), new loopback programs (info) |
 | outbound | `ss -tunp state established` | first connection per program, executable path, and peer port; exe in /tmp, Downloads, ~/.cache = high |
-| files | full-file SHA-256 + line change counts for persistence paths | ssh keys, PAM, ld.so.preload, systemd units, autostart, shell rc, Hyprland config |
+| files | SHA-256 + per-line fingerprints for persistence paths | ssh keys, PAM, ld.so.preload, systemd units, autostart, shell rc, Hyprland config |
 | usb | `/sys/bus/usb/devices` | new devices; keyboard-class = medium |
 | wifi | `nmcli` | new network / AP; known SSID changing security type = high |
+| osquery | osqueryd results log, or `osqueryi` | rule packs, see below |
+| audit | `/var/log/audit/audit.log` | `npus_*` kernel audit rules, see below |
 
 The first snapshot of each kind is learned silently as the baseline (so services that already
 exist when it starts do not alert). Stream collectors resume from a saved journal cursor or a
 log position tied to the file identity. Detected gaps and failed probes are visible in triage
 and status.
 
+File monitoring keeps fingerprints and change counts, not file contents. Added lines are
+kept (up to 20, 300 characters each) only for high-severity files such as
+`authorized_keys`, and for any added line matching a danger pattern (pipe-to-shell,
+`/dev/tcp`, `LD_PRELOAD`, executing or sourcing from /tmp, /var/tmp or /dev/shm). A watched
+file that cannot be read raises a medium alert and does not stop monitoring of the others.
+
 ## osquery rule packs (v0.2)
 
 Detections can also be written as [osquery](https://osquery.io) SQL, one YAML file per rule,
-in `rules/osquery/` (packaged) or `~/.config/npu-sentry/rules/osquery/` (yours; same `id`
-overrides a packaged rule):
+in `rules/osquery/` (packaged, `/usr/share/npu-sentry/rules/osquery`) or
+`~/.config/npu-sentry/rules/osquery/` (yours; same `id` overrides a packaged rule):
 
 ```yaml
 id: tmp-exec
@@ -44,7 +52,7 @@ description: Process running from a scratch or download directory
 sql: >
   SELECT pid, name, path, cmdline FROM processes
   WHERE path LIKE '/tmp/%' OR path LIKE '/dev/shm/%' OR path LIKE '%/Downloads/%'
-severity: 3          # 0 info .. 3 high; a rule-high can never be lowered by the model
+severity: 3          # 0 info .. 3 high; the model can never lower a rule severity
 mode: new            # new: learn silently, then alert on unseen rows | always: alert on any row
 key: [path]          # columns identifying a finding (default: all)
 summary: "{name} running from {path}"
@@ -53,221 +61,30 @@ realert: 21600       # 'always' mode re-alert window (default 6 h)
 root: false          # only useful when run by root
 ```
 
+Rules may not use tables that make network requests or read file contents (`curl`,
+`curl_certificate`, `carves`, `yara`, `yara_events`, `augeas`, `file_lines`).
+
 The packaged pack has 16 rules: programs in /tmp or Downloads (running, listening,
 connecting), reverse-shell pattern, deleted binaries, LD_PRELOAD, SSH authorized keys,
 extra uid-0 accounts, new users, setuid binaries, kernel modules, systemd units outside
 package directories, browser extensions, and (root) sudoers, crontab and privileged containers.
-`python3 -m npu_sentry rules` lists them; `rules --run <id>` runs one now.
+`npu-sentry rules` lists them; `npu-sentry rules --run <id>` runs one now.
 
 ### Two ways to run them
 
 **Privileged (recommended).** `osqueryd` runs the rules as a root system service; npu-sentry
 stays unprivileged and only reads the results log. The root side has no model and no
 network access; the model side never gets root. `new` rules become osquery *differential*
-queries, `always` rules *snapshot* queries.
-
-```
-sudo pacman -S osquery
-python3 -m npu_sentry osquery-config | sudo tee /etc/osquery/osquery.conf >/dev/null
-sudo setfacl -m u:$USER:rx /var/log/osquery
-sudo setfacl -d -m u:$USER:r /var/log/osquery     # results log readable by you only
-sudo systemctl enable --now osqueryd
-python3 -m npu_sentry rules                        # should say: mode: osqueryd results log
-```
-
-Re-run the `osquery-config | sudo tee` step after changing rules; npu-sentry raises an alert
-if the installed config no longer matches the rules.
+queries, `always` rules *snapshot* queries. Only the **packaged, root-owned** rules are
+given to osqueryd: your own rule files are writable by anything running as you, so they are
+never run as root. `privileged-setup.sh` (below) does the setup.
 
 **Unprivileged fallback.** If there is no osqueryd results log but `osqueryi` is installed,
-npu-sentry runs the non-root rules itself as your user (it sees only your own processes).
+npu-sentry runs the non-root rules, including your own, as your user (it sees only your own
+processes).
 
 Avoid giving yourself `sudo osqueryi` instead: osquery can read any file, so that is
 equivalent to passwordless root read access.
-
-## Safety rules
-
-- Log text is untrusted. It is passed to the model as data; the model has no tools and its
-  output only sets a severity and a one-line reason (HTML-escaped before notifying).
-- Model ratings cannot lower a rule severity. Investigation notes use fixed assessment text.
-- Notifications are queued in SQLite and retried on subsequent triage runs after delivery errors.
-- The state directory is private to the service user. File monitoring retains fingerprints
-  and change counts instead of new raw snapshots and diffs. Historical database data is
-  retained and protected by the same directory permissions.
-- If the NPU service is down, rule severities are used and alerts still fire.
-
-## Install on Arch Linux
-
-```
-./install.sh            # writes systemd/* to ~/.config/systemd/user (pointing at this checkout),
-                        # enables and restarts them; re-run after updating the code
-npu-sentry status:      python3 -m npu_sentry status [--hours 24]
-### Requirements
-
-- Arch Linux on x86-64, a supported AMD Ryzen AI NPU, and a working `amdxdna`
-  driver and firmware. See [FastFlowLM's Linux setup guide](https://fastflowlm.com/docs/install_lin/)
-  for hardware, kernel, firmware, and device access requirements.
-- The package requires `fastflowlm` and `xrt-plugin-amdxdna`, along with
-  Python, systemd, iproute2, procps-ng, and libnotify. Arch's [FastFlowLM package](https://archlinux.org/packages/extra/x86_64/fastflowlm/)
-  supplies `/usr/bin/flm`. Install NetworkManager if you want the Wi-Fi collector.
-- A desktop notification daemon on the same user session is required for pop-ups.
-  Collection and database status work independently of pop-up delivery.
-- The serving user needs the `qwen3-it:4b` model in their FastFlowLM cache. Model
-  weights are downloaded separately and are reused if they are already present.
-
-### Build and install
-
-From the checkout, as your ordinary user, run:
-
-```sh
-sudo pacman -S --needed base-devel
-makepkg --syncdeps --install
-```
-
-`./install.sh` runs the same build and install command. To build an archive
-without installing, run `makepkg` once the dependencies are present.
-The package installs `/usr/bin/npu-sentry` and user units in
-`/usr/lib/systemd/user`. It leaves service activation and model setup to each user.
-
-## Configuration (environment variables)
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `NPU_SENTRY_STATE` | `~/.local/state/npu-sentry` | database, triage log, reports |
-| `NPU_SENTRY_FLM` | `http://127.0.0.1:52625/v1` | FastFlowLM endpoint |
-| `NPU_SENTRY_MODEL` | `qwen3-it:4b` | triage model |
-| `NPU_SENTRY_BIG` | `http://127.0.0.1:8080/v1` | optional escalation model |
-| `NPU_SENTRY_NOTIFY_MIN` | `2` | lowest severity that notifies |
-| `NPU_SENTRY_CONTEXT` | generic | one-paragraph description of what is normal on your machine |
-
-## Requirements
-
-Linux with an AMD Ryzen AI (XDNA 2) NPU, the in-kernel `amdxdna` driver, FastFlowLM and a
-matched XRT + `xrt-plugin-amdxdna` pair; Python 3.11+, `ss`, `nmcli`, `notify-send`.
-Optional: `osquery` and `python-yaml` for the osquery rule packs.
-Read access to the system journal (e.g. membership of `wheel`/`systemd-journal`).
-
-## Testing
-### Migrate from the checkout-based service install
-
-If you used the old installer, stop and disable its units first. Move the old
-unit files out of the systemd user unit search path so they cannot shadow the
-packaged copies. Keep any custom settings as drop-ins.
-
-```sh
-systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
-systemctl --user stop npu-sentry-triage.service
-mkdir -p ~/.local/state/npu-sentry-legacy-units
-for unit in flm-sentry.service npu-sentry-collect.service npu-sentry-triage.service npu-sentry-triage.timer; do
-    if [ -f "$HOME/.config/systemd/user/$unit" ]; then
-        mv -i "$HOME/.config/systemd/user/$unit" "$HOME/.local/state/npu-sentry-legacy-units/"
-    fi
-done
-systemctl --user daemon-reload
-systemctl --user show -p FragmentPath npu-sentry-collect.service
-```
-python3 -m unittest discover -s tests -t .
-NPU_SENTRY_STATE=/tmp/sentry-test python3 -m tests.inject_synthetic
-NPU_SENTRY_STATE=/tmp/sentry-test NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
-
-The reported fragment should be under `/usr/lib/systemd/user/`. The package
-continues using `~/.local/state/npu-sentry`, so the event database and baselines
-carry over. On the first run, the legacy pacman offset is replaced with a
-file-identity checkpoint and the current package log is replayed.
-
-### Prepare FastFlowLM and start monitoring
-
-Run the following as the desktop user who will run the services:
-
-```sh
-flm validate
-flm list --filter installed
-flm pull qwen3-it:4b
-systemctl --user daemon-reload
-systemctl --user enable --now flm-sentry.service npu-sentry-collect.service npu-sentry-triage.timer
-```
-
-Skip the pull if the model is already installed. FastFlowLM listens on
-`127.0.0.1:52625` with CORS disabled. If you already run an FLM instance on
-that port with the same model, leave `flm-sentry.service` disabled and use
-the existing instance. The collector and timer can start independently.
-
-Verify the listener, timers, and first collection pass:
-
-```sh
-curl -fsS http://127.0.0.1:52625/v1/models
-systemctl --user list-timers npu-sentry-triage.timer
-systemctl --user start npu-sentry-triage.service
-npu-sentry status --hours 24
-```
-
-## Operating the monitor
-
-- The collector learns its first successful snapshot silently, then polls every
-  30 seconds. Journal and package streams start at their current end on a fresh
-  installation. Triage runs every five minutes and uses rules if FLM is unavailable.
-- Use `npu-sentry status --hours 24` to see collector health, pending
-  notifications, last-run times, and recent alerts. Run
-  `systemctl --user start npu-sentry-triage.service` for an immediate pass.
-- State lives in `~/.local/state/npu-sentry`. It includes `sentry.db`,
-  `triage.jsonl`, and optional reports under `reports/`. When taking a backup,
-  stop collection and triage first and copy the entire state directory.
-- If a local OpenAI-compatible secondary model is already listening at
-  `http://127.0.0.1:8080/v1`, high alerts can generate an investigation note.
-  The package does not start a secondary server.
-
-### Configure or troubleshoot
-
-Edit the triage service with `systemctl --user edit npu-sentry-triage.service`.
-For example, to deliver desktop notifications only for high alerts, add:
-
-```ini
-[Service]
-Environment=NPU_SENTRY_NOTIFY_MIN=3
-```
-
-The default is `2` (medium and high). The service also accepts
-`NPU_SENTRY_FLM`, `NPU_SENTRY_MODEL`, and `NPU_SENTRY_BIG` for the
-primary API base URL, primary model tag, and secondary API base URL. If you
-change the served FLM model or port, update both its service and the triage
-settings. Keep the API URLs on loopback to keep event data on this machine.
-
-```sh
-journalctl --user -u flm-sentry.service -b
-journalctl --user -u npu-sentry-collect.service -u npu-sentry-triage.service -b
-notify-send 'NPU Sentry' 'Desktop notification test'
-```
-
-- If `flm validate` fails, check NPU device access, the kernel driver,
-  firmware, and the XRT plugin against the [Linux setup guide](https://fastflowlm.com/docs/install_lin/).
-- If systemd reports a limit error starting FLM, check
-  `systemctl --user show flm-sentry.service -p LimitMEMLOCK`. FLM's unit
-  requests unlimited locked memory; the user manager needs a sufficiently high
-  hard limit. A host PAM limits change requires a fresh login session or reboot.
-- If the system journal appears incomplete, run `journalctl -n 20` as the
-  service user to check access. The collector can only see entries readable by
-  that user.
-- If events are recorded but alerts remain queued, check the desktop notification
-  daemon and the triage journal. Delivery is retried on later passes.
-
-### Stop or uninstall
-
-```sh
-systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
-systemctl --user stop npu-sentry-triage.service
-sudo pacman -R npu-sentry
-systemctl --user daemon-reload
-```
-
-Your event database, model cache, and user drop-ins remain available after removal.
-
-## Testing from the checkout
-
-```sh
-test_state=$(mktemp -d)
-NPU_SENTRY_STATE="$test_state" python3 -m tests.inject_synthetic
-NPU_SENTRY_STATE="$test_state" NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
-NPU_SENTRY_STATE="$test_state" python3 -m npu_sentry status
-```
 
 ## auditd (v0.3)
 
@@ -294,17 +111,154 @@ Events caused by the expected tool (pacman writing /etc/passwd, systemctl writin
 udev loading modules, gdb/strace attaching) are lowered automatically. Removing an `npus_`
 audit rule raises a high alert; auditd stopping raises a medium one.
 
-## Privileged setup (osqueryd + auditd + memlock)
+## Safety rules
 
-```
-./privileged-setup.sh      # shows and runs each sudo step; re-run after changing rules
-./install.sh               # user services, running from this checkout
+- Log text is untrusted. It is passed to the model as data; the model has no tools and its
+  output only sets a severity and a one-line reason (HTML-escaped before notifying).
+- Model ratings cannot lower a rule severity, so a fake or hijacked model endpoint cannot
+  suppress alerts. Investigation notes use fixed assessment text.
+- sudo command lines and file contents are never sent to the model.
+- Notifications are queued in SQLite and retried on subsequent triage runs after delivery errors.
+- The state directory is private to the service user (0700, files 0600, no symlinks).
+- If the NPU service is down, rule severities are used and alerts still fire.
+
+## Install on Arch Linux
+
+### Requirements
+
+- Arch Linux on x86-64, a supported AMD Ryzen AI NPU, and a working `amdxdna`
+  driver and firmware. See [FastFlowLM's Linux setup guide](https://fastflowlm.com/docs/install_lin/)
+  for hardware, kernel, firmware, and device access requirements.
+- The package requires `fastflowlm`, `xrt-plugin-amdxdna`, `python-yaml`, Python, systemd,
+  iproute2, procps-ng and libnotify. Optional: NetworkManager (Wi-Fi collector), `osquery`,
+  `audit` and `acl` (privileged setup).
+- A desktop notification daemon on the same user session is required for pop-ups.
+  Collection and database status work independently of pop-up delivery.
+- Read access to the system journal (e.g. membership of `wheel`/`systemd-journal`).
+- The serving user needs the `qwen3-it:4b` model in their FastFlowLM cache.
+
+### Build, install and start
+
+From the checkout, as your ordinary user:
+
+```sh
+sudo pacman -S --needed base-devel
+flm pull qwen3-it:4b        # skip if already installed
+./install.sh                # makepkg --syncdeps --install, then enables and restarts the user units
+./privileged-setup.sh       # optional: osqueryd, auditd, memlock (shows and runs each sudo step)
 ```
 
-`privileged-setup.sh` installs osquery and writes its config from the rules, gives you
-read access to the osquery results log (ACL), installs the audit rules and sets
-`log_group`, enables `osqueryd`, `auditd` and `audit-rules`, and sets memlock to unlimited.
-It keeps the original `osquery.conf` and `auditd.conf` as `*.npu-sentry-orig`.
+The package installs `/usr/bin/npu-sentry`, the code, rules and audit rules under
+`/usr/share/npu-sentry`, and user units in `/usr/lib/systemd/user`. To build an archive
+without installing, run `makepkg`.
+
+`privileged-setup.sh` uses the installed package's root-owned rules when the package is
+present (it warns if it has to fall back to the checkout). It installs osquery and writes its
+config, gives you read access to the osquery results log (ACL), installs the audit rules and
+sets `log_group`, enables `osqueryd`, `auditd` and `audit-rules`, and sets memlock to
+unlimited. It keeps the original `osquery.conf` and `auditd.conf` as `*.npu-sentry-orig`.
+Re-run it after updating the package; npu-sentry raises an alert if the installed osquery
+config no longer matches the rules.
+
+FastFlowLM listens on `127.0.0.1:52625` with CORS disabled. If you already run an FLM
+instance on that port with the same model, leave `flm-sentry.service` disabled.
+
+Verify:
+
+```sh
+curl -fsS http://127.0.0.1:52625/v1/models
+systemctl --user list-timers npu-sentry-triage.timer
+systemctl --user start npu-sentry-triage.service
+npu-sentry status --hours 24
+npu-sentry rules            # should say: mode: osqueryd results log
+```
+
+### Migrate from the checkout-based service install
+
+Earlier versions wrote units to `~/.config/systemd/user` pointing at the checkout. Those
+shadow the packaged units, so move them out of the way first:
+
+```sh
+systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
+systemctl --user stop npu-sentry-triage.service
+mkdir -p ~/.local/state/npu-sentry-legacy-units
+for unit in flm-sentry.service npu-sentry-collect.service npu-sentry-triage.service npu-sentry-triage.timer; do
+    if [ -f "$HOME/.config/systemd/user/$unit" ]; then
+        mv -i "$HOME/.config/systemd/user/$unit" "$HOME/.local/state/npu-sentry-legacy-units/"
+    fi
+done
+systemctl --user daemon-reload
+systemctl --user show -p FragmentPath npu-sentry-collect.service   # should be under /usr/lib/systemd/user/
+```
+
+The package keeps using `~/.local/state/npu-sentry`, so the event database and baselines
+carry over. A legacy pacman offset is converted in place (no replay of the package log).
+Re-run `./privileged-setup.sh` so osqueryd uses the packaged rules.
+
+## Operating the monitor
+
+- `npu-sentry status --hours 24` shows collector health, pending notifications, last-run
+  times, and recent alerts. `systemctl --user start npu-sentry-triage.service` runs a pass now.
+- State lives in `~/.local/state/npu-sentry` (`sentry.db`, `triage.jsonl`, `reports/`). For a
+  backup, stop collection and triage first and copy the whole directory.
+- If a local OpenAI-compatible secondary model is already listening at
+  `http://127.0.0.1:8080/v1`, high alerts can generate an investigation note.
+  The package does not start a secondary server.
+
+### Configuration (environment variables)
+
+Set these with `systemctl --user edit npu-sentry-triage.service` (or `-collect`), e.g.
+`[Service]` / `Environment=NPU_SENTRY_NOTIFY_MIN=3`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NPU_SENTRY_STATE` | `~/.local/state/npu-sentry` | database, triage log, reports |
+| `NPU_SENTRY_FLM` | `http://127.0.0.1:52625/v1` | FastFlowLM endpoint |
+| `NPU_SENTRY_MODEL` | `qwen3-it:4b` | triage model |
+| `NPU_SENTRY_BIG` | `http://127.0.0.1:8080/v1` | optional escalation model |
+| `NPU_SENTRY_NOTIFY_MIN` | `2` | lowest severity that notifies |
+| `NPU_SENTRY_CONTEXT` | generic | one-paragraph description of what is normal on your machine |
+
+Keep the API URLs on loopback to keep event data on this machine.
+
+### Troubleshooting
+
+```sh
+journalctl --user -u flm-sentry.service -b
+journalctl --user -u npu-sentry-collect.service -u npu-sentry-triage.service -b
+notify-send 'NPU Sentry' 'Desktop notification test'
+```
+
+- If `flm validate` fails, check NPU device access, the kernel driver, firmware, and the
+  XRT plugin against the [Linux setup guide](https://fastflowlm.com/docs/install_lin/).
+- If FLM fails with a limit error, check `systemctl --user show flm-sentry.service -p LimitMEMLOCK`.
+  The user manager needs an unlimited memlock hard limit (`privileged-setup.sh` sets it);
+  this takes effect after a fresh login or reboot.
+- If the system journal appears incomplete, run `journalctl -n 20` as the service user.
+- If alerts stay queued, check the notification daemon; delivery is retried on later passes.
+
+### Stop or uninstall
+
+```sh
+systemctl --user disable --now npu-sentry-triage.timer npu-sentry-collect.service flm-sentry.service
+systemctl --user stop npu-sentry-triage.service
+sudo pacman -R npu-sentry
+systemctl --user daemon-reload
+```
+
+Your event database, model cache, and user drop-ins remain after removal. The osquery and
+audit configuration from `privileged-setup.sh` remain too; restore the `*.npu-sentry-orig`
+files and remove `/etc/audit/rules.d/60-npu-sentry.rules` to undo them.
+
+## Testing from the checkout
+
+```sh
+python3 -m unittest discover -s tests -t .
+test_state=$(mktemp -d)
+NPU_SENTRY_STATE="$test_state" python3 -m tests.inject_synthetic
+NPU_SENTRY_STATE="$test_state" NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
+NPU_SENTRY_STATE="$test_state" python3 -m npu_sentry status
+```
 
 ## Not yet
 

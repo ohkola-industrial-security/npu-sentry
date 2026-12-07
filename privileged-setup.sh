@@ -11,6 +11,15 @@
 # Re-run after changing rules. Set AUDIT_GROUP to choose the audit log group (default: wheel).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# Prefer the installed (root-owned) package as the source of anything that will run as root.
+if [ -x /usr/bin/npu-sentry ] && [ -d /usr/share/npu-sentry/rules/osquery ]; then
+  src=/usr/share/npu-sentry
+  osquery_config() { /usr/bin/npu-sentry osquery-config; }
+else
+  src="$here"
+  echo "WARNING: npu-sentry package not installed; using rules from $here (writable by you)."
+  osquery_config() { (cd "$here" && python3 -m npu_sentry osquery-config); }
+fi
 group="${AUDIT_GROUP:-wheel}"
 user="$(id -un)"
 
@@ -22,7 +31,8 @@ id -nG "$user" | tr ' ' '\n' | grep -qx "$group" \
 echo "== osquery"
 run sudo pacman -S --needed --noconfirm osquery
 tmp="$(mktemp)"
-(cd "$here" && python3 -m npu_sentry osquery-config) > "$tmp"
+osquery_config > "$tmp"
+echo "osquery config: $(grep -c '"query"' "$tmp") scheduled queries from $src"
 [ -f /etc/osquery/osquery.conf ] && [ ! -f /etc/osquery/osquery.conf.npu-sentry-orig ] \
   && run sudo cp /etc/osquery/osquery.conf /etc/osquery/osquery.conf.npu-sentry-orig
 run sudo install -m 644 "$tmp" /etc/osquery/osquery.conf
@@ -40,7 +50,7 @@ if ! ls /etc/audit/rules.d/*.rules >/dev/null 2>&1 || \
    ! grep -qs -- '^-D' /etc/audit/rules.d/*.rules; then
   run sudo install -m 640 /usr/share/audit-rules/10-base-config.rules /etc/audit/rules.d/
 fi
-run sudo install -m 640 "$here/audit/60-npu-sentry.rules" /etc/audit/rules.d/
+run sudo install -m 640 "$src/audit/60-npu-sentry.rules" /etc/audit/rules.d/
 [ -f /etc/audit/auditd.conf.npu-sentry-orig ] \
   || run sudo cp /etc/audit/auditd.conf /etc/audit/auditd.conf.npu-sentry-orig
 run sudo sed -i "s/^log_group = .*/log_group = $group/" /etc/audit/auditd.conf

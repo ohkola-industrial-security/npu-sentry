@@ -186,10 +186,18 @@ WATCH = [
     (str(HOME / ".config/environment.d/*"), 2),
 ]
 
-DANGER = re.compile(r"(curl|wget)\s.*\|\s*(ba)?sh|base64\s+-d|/dev/tcp/|\bnc\s+-|LD_PRELOAD|/tmp/|/dev/shm/")
-
+# Content that turns a config change into a likely compromise. Scratch-directory paths only
+# count when something is executed, sourced or preloaded from them (a screenshot path in
+# /tmp is not suspicious; `ExecStart=/tmp/x` is).
+SCRATCH = r"/(?:tmp|var/tmp|dev/shm)/"
+DANGER = re.compile(
+    r"(curl|wget)\s.*\|\s*(ba)?sh|base64\s+-d|/dev/tcp/|\bnc\s+-|LD_PRELOAD"
+    r"|(?:Exec\w*\s*=\s*|\bexec(?:-once)?\s*=\s*|\bsource\s+|^\s*\.\s+|\b(?:ba|z|da)?sh\s+(?:-c\s+)?)"
+    r"[\"']?" + SCRATCH,
+    re.M)
 
 FILE_CONTEXT_LIMIT = 256 * 1024
+ADDED_LINES_KEEP = 20  # added lines kept for high-severity files and suspicious lines
 
 
 def fingerprint_file(path):
@@ -214,6 +222,18 @@ def fingerprint_file(path):
     return digest.hexdigest(), fingerprints, lines, suspicious
 
 
+def unreadable(c, path, ex):
+    """Report a watched file that cannot be read, once per distinct error."""
+    k = f"file_unreadable:{path}"
+    err = f"{type(ex).__name__}: {ex}"[:200]
+    if store.kv_get(c, k) == err:
+        return
+    store.kv_set(c, k, err)
+    store.add_event(c, "files", "file_unreadable", path,
+                    f"watched file cannot be read: {path} ({type(ex).__name__})",
+                    {"path": path, "error": err}, 2)
+
+
 def collect_files(c):
     first = not store.seeded(c, "file")
     seen = set()
@@ -226,6 +246,13 @@ def collect_files(c):
                 sha, fingerprints, lines, suspicious = fingerprint_file(path)
             except FileNotFoundError:
                 continue
+            except OSError as ex:
+                # Never let one file blind the others: an unreadable or swapped file in a
+                # user-writable watched directory would otherwise stop all file monitoring.
+                unreadable(c, path, ex)
+                continue
+            if store.kv_get(c, f"file_unreadable:{path}") is not None:
+                c.execute("delete from kv where k=?", (f"file_unreadable:{path}",))
             row = c.execute("select sha, content from filehash where path=?", (path,)).fetchone()
             if row and row[1] and row[1].startswith("v2:"):
                 old_sha, previous = row[0], json.loads(row[1][3:])
@@ -248,8 +275,22 @@ def collect_files(c):
                 added = Counter(fingerprints) - old
                 detail["lines_added"] = added.total()
                 detail["lines_removed"] = (old - Counter(fingerprints)).total()
-                suspicious = any(added[key] and DANGER.search(line.decode(errors="replace"))
-                                 for key, line in zip(fingerprints, lines))
+                added_text, suspicious = [], False
+                for key, line in zip(fingerprints, lines):
+                    if not added[key]:
+                        continue
+                    added[key] -= 1
+                    text = line.decode(errors="replace")
+                    hit = bool(DANGER.search(text))
+                    suspicious |= hit
+                    if (sev >= 3 or hit) and len(added_text) < ADDED_LINES_KEEP:
+                        added_text.append(text[:300])
+                if added_text:
+                    detail["added_lines"] = added_text
+            elif fingerprints is None:
+                # Too large to diff: a whole-file pattern match says nothing about this change.
+                suspicious = False
+                detail["note"] = f"larger than {FILE_CONTEXT_LIMIT} bytes; not diffed"
             summary = (f"watched file changed: {path}" if row
                        else f"new file in watched location: {path}")
             store.add_event(c, "files", "file", path, summary, detail, 3 if suspicious else sev)
@@ -409,9 +450,15 @@ def collect_pacman(c):
                                     "package log continuity lost; reading the current log from the start",
                                     None, 2)
         elif legacy is not None:
-            store.add_event(c, "pacman", "stream_gap", "pacman",
-                            "legacy package log offset has no file identity; replaying the current log",
-                            None, 1)
+            # Upgrade from the offset-only format. Resume where it left off rather than
+            # replaying years of package history into triage; if the log shrank, start at the end.
+            if isinstance(legacy, int) and 0 <= legacy <= info.st_size:
+                offset = legacy
+            else:
+                offset = info.st_size
+                store.add_event(c, "pacman", "stream_gap", "pacman",
+                                "legacy package log offset no longer valid; resuming at the end of the log",
+                                None, 1)
         else:
             offset = info.st_size
         end = ingest(current, offset)

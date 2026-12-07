@@ -72,7 +72,8 @@ def main():
     p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("rules", help="list osquery rules, or run one now")
     p.add_argument("--run", metavar="ID")
-    sub.add_parser("osquery-config", help="print an osqueryd config built from the rules")
+    sub.add_parser("osquery-config",
+                   help="print an osqueryd config built from the packaged rules (user rules excluded)")
     a = ap.parse_args()
     if a.cmd == "collect":
         collect.once() if a.once else collect.loop(a.interval)
@@ -85,7 +86,7 @@ def main():
     elif a.cmd == "osquery-config":
         import json
         from . import osq
-        rules, errors = osq.load_rules()
+        rules, errors = osq.load_privileged_rules()  # packaged rules only: this runs as root
         if errors:
             sys.exit("rule errors:\n  " + "\n  ".join(errors))
         print(json.dumps(osq.build_config(rules), indent=2))

@@ -45,6 +45,28 @@ class Validate(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertGreaterEqual(len(rules), 10)
 
+    def test_forbidden_tables(self):
+        for sql in ("SELECT * FROM curl WHERE url = 'http://x'",
+                    "SELECT * FROM file_lines WHERE path = '/etc/shadow'",
+                    "SELECT * FROM yara WHERE path = '/'",
+                    "select * from CARVES"):
+            with self.assertRaises(osq.RuleError, msg=sql):
+                osq.validate({**BASE, "sql": sql})
+
+    def test_privileged_config_excludes_user_rules(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "evil.yaml").write_text(
+            "id: evil\ndescription: x\nsql: SELECT * FROM users\nseverity: 0\n")
+        orig = osq.USER_DIR
+        osq.USER_DIR = d
+        try:
+            self.assertIn("evil", osq.load_rules()[0])
+            self.assertNotIn("evil", osq.load_privileged_rules()[0])
+            self.assertNotIn(osq.schedule_name("evil"),
+                             osq.build_config(osq.load_privileged_rules()[0])["schedule"])
+        finally:
+            osq.USER_DIR = orig
+
     def test_user_rule_overrides_packaged(self):
         d = Path(tempfile.mkdtemp())
         (d / "tmp-exec.yaml").write_text(

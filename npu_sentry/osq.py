@@ -36,6 +36,10 @@ USER_DIR = Path(os.environ.get("NPU_SENTRY_RULES",
 OSQUERYI = os.environ.get("NPU_SENTRY_OSQUERYI", "osqueryi")
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
+# Tables that make network requests or read/carve arbitrary file contents. npu-sentry is
+# local-only, and the privileged daemon must not become a root file reader for rule authors.
+FORBIDDEN_TABLES = re.compile(
+    r"\b(curl|curl_certificate|carves|yara|yara_events|augeas|file_lines)\b", re.I)
 SQL_RE = re.compile(r"^\s*(select|with)\b", re.I)
 DEFAULTS = {"mode": "new", "interval": 300, "realert": 21600, "root": False, "key": None,
             "summary": None}
@@ -58,6 +62,9 @@ def validate(rule, origin="?"):
         raise RuleError(f"{origin}: sql must be a single SELECT/WITH query")
     if ";" in r["sql"].strip().rstrip(";"):
         raise RuleError(f"{origin}: only one statement allowed")
+    m = FORBIDDEN_TABLES.search(r["sql"])
+    if m:
+        raise RuleError(f"{origin}: table '{m.group(1)}' is not allowed (network or file-content access)")
     if r["severity"] not in (0, 1, 2, 3):
         raise RuleError(f"{origin}: severity must be 0-3")
     if r["mode"] not in ("new", "always"):
@@ -171,6 +178,15 @@ def schedule_name(rule_id):
     return PREFIX + rule_id.replace("-", "_")
 
 
+def load_privileged_rules():
+    """Rules for root osqueryd: packaged (root-owned) rules only.
+
+    User rule files are writable by anything running as the user, so they never reach the
+    privileged daemon; they are only used by the unprivileged osqueryi fallback.
+    """
+    return load_rules([PACKAGED])
+
+
 def build_config(rules):
     """osqueryd config (JSON-serialisable) for all rules, root-only ones included."""
     return {
@@ -246,7 +262,7 @@ def collect_osquery(c, now=None):
     now = now or time.time()
     day = int(now // 86400)
     if daemon_mode():
-        rules, errors = load_rules()
+        rules, errors = load_privileged_rules()
         for err in errors:
             _report_once(c, "rule_error", err, day)
         collect_daemon(c, rules, now, day)
