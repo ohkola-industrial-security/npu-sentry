@@ -142,14 +142,16 @@ class Daemon(unittest.TestCase):
                                     "summary": "{username}", "severity": 3}),
         }
         self.c.execute("delete from kv where k like 'osq%' or k like 'seeded:osq:d-%'")
+        self.c.execute("delete from events")
+        self.c.execute("delete from baseline where kind like 'osq:d-%'")
 
     def tearDown(self):
         self.c.commit()
         self.c.close()
 
-    def write(self, *entries, partial=None):
+    def write(self, *entries, partial=None, log=None):
         import json
-        with open(osq.RESULTS_LOG, "a") as f:
+        with open(log or osq.RESULTS_LOG, "a") as f:
             for e in entries:
                 f.write(json.dumps(e) + "\n")
             if partial:
@@ -169,11 +171,17 @@ class Daemon(unittest.TestCase):
         self.assertEqual(events(self.c, "d-new"), [("/evil", 3)])
 
     def test_snapshot_mode(self):
+        # osqueryd writes snapshot results to a separate file next to the results log
         snap = {"name": osq.schedule_name("d-snap"), "action": "snapshot",
                 "snapshot": [{"username": "toor"}]}
-        self.write(snap)
+        self.write(self.added("d-new", path="/a"))  # results log exists (daemon mode)
+        self.write(snap, log=osq.snapshots_log())
         osq.collect_daemon(self.c, self.rules, 1000, 0)
         self.assertEqual(events(self.c, "d-snap"), [("toor", 3)])
+        # separate offsets: a new differential row is still read after the snapshot
+        self.write(self.added("d-new", path="/evil"))
+        osq.collect_daemon(self.c, self.rules, 2000, 0)
+        self.assertEqual(events(self.c, "d-new"), [("/evil", 3)])
 
     def test_rotation_resets_offset(self):
         self.write(self.added("d-new", path="/a"))

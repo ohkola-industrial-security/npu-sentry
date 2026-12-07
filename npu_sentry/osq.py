@@ -212,12 +212,27 @@ def collect_daemon(c, rules, now, day):
         return
     _check_config_current(c, rules, day)
     by_name = {schedule_name(r["id"]): r for r in rules.values()}
-    st = RESULTS_LOG.stat()
-    pos = store.kv_get(c, "osqd_pos", {"ino": None, "off": 0})
+    batches = {}
+    # osqueryd's filesystem logger writes differential results to *.results.log and
+    # snapshot ('always') results to *.snapshots.log; read both.
+    for log, k in ((RESULTS_LOG, "osqd_pos"), (snapshots_log(), "osqd_pos_snap")):
+        if log.exists() and os.access(log, os.R_OK):
+            _read_log(c, log, k, by_name, batches)
+    for rule_id, rows in batches.items():
+        run_rule(c, rules[rule_id], now, rows=rows)
+
+
+def snapshots_log():
+    return Path(os.environ.get("NPU_SENTRY_OSQUERY_SNAPSHOTS",
+                               RESULTS_LOG.with_name("osqueryd.snapshots.log")))
+
+
+def _read_log(c, log, k, by_name, batches):
+    st = log.stat()
+    pos = store.kv_get(c, k, {"ino": None, "off": 0})
     if pos["ino"] != st.st_ino or pos["off"] > st.st_size:  # rotated or truncated
         pos = {"ino": st.st_ino, "off": 0}
-    batches = {}
-    with open(RESULTS_LOG, "rb") as f:
+    with open(log, "rb") as f:
         f.seek(pos["off"])
         data = f.read(MAX_READ)
         end = data.rfind(b"\n") + 1  # only complete lines
@@ -235,9 +250,7 @@ def collect_daemon(c, rules, now, day):
             elif e.get("action") == "snapshot" and isinstance(e.get("snapshot"), list):
                 batches.setdefault(rule["id"], []).extend(
                     r for r in e["snapshot"] if isinstance(r, dict))
-    for rule_id, rows in batches.items():
-        run_rule(c, rules[rule_id], now, rows=rows)
-    store.kv_set(c, "osqd_pos", pos)
+    store.kv_set(c, k, pos)
 
 
 def _check_config_current(c, rules, day):

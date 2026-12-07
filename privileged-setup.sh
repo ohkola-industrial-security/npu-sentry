@@ -40,8 +40,9 @@ rm -f "$tmp"
 run sudo install -d -m 750 /var/log/osquery
 run sudo setfacl -m "u:$user:rx" /var/log/osquery
 run sudo setfacl -d -m "u:$user:r" /var/log/osquery
-[ -f /var/log/osquery/osqueryd.results.log ] \
-  && run sudo setfacl -m "u:$user:r" /var/log/osquery/osqueryd.results.log
+for f in /var/log/osquery/osqueryd.results.log /var/log/osquery/osqueryd.snapshots.log; do
+  [ -f "$f" ] && run sudo setfacl -m "u:$user:r" "$f"
+done
 run sudo systemctl enable osqueryd
 missing="$(ldd /usr/bin/osqueryd 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
 if [ -n "$missing" ]; then
@@ -66,7 +67,13 @@ run sudo install -m 640 "$src/audit/60-npu-sentry.rules" /etc/audit/rules.d/
   || run sudo cp /etc/audit/auditd.conf /etc/audit/auditd.conf.npu-sentry-orig
 run sudo sed -i "s/^log_group = .*/log_group = $group/" /etc/audit/auditd.conf
 run sudo systemctl enable auditd audit-rules
-run sudo systemctl restart auditd
+# auditd.service has RefuseManualStop=yes, so `systemctl restart` is refused: start it if
+# stopped, otherwise ask the running daemon to re-read auditd.conf (log_group).
+if systemctl is-active -q auditd; then
+  run sudo auditctl --signal reload
+else
+  run sudo systemctl start auditd
+fi
 run sudo augenrules --load
 [ -d /var/log/audit ] && run sudo chgrp -R "$group" /var/log/audit && run sudo chmod 750 /var/log/audit
 

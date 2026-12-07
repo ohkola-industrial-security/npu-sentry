@@ -37,5 +37,7 @@ systemctl --user enable flm-sentry.service npu-sentry-collect.service npu-sentry
 systemctl --user restart flm-sentry.service npu-sentry-collect.service npu-sentry-triage.timer
 systemctl --user --no-pager status flm-sentry npu-sentry-collect npu-sentry-triage.timer \
   | grep -E '●|Active' || true
-flm list --filter installed 2>/dev/null | grep -q 'qwen3-it:4b' \
-  || echo "NOTE: qwen3-it:4b not found in the FLM cache; run: flm pull qwen3-it:4b"
+if models="$(flm list --filter installed 2>/dev/null)" && [ -n "$models" ]; then
+  grep -q 'qwen3-it:4b' <<<"$models" \
+    || echo "NOTE: qwen3-it:4b not found in the FLM cache; run: flm pull qwen3-it:4b"
+fi
