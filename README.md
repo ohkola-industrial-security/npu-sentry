@@ -221,6 +221,7 @@ Set these with `systemctl --user edit npu-sentry-triage.service` (or `-collect`)
 | `NPU_SENTRY_MODEL` | `qwen3-it:4b` | triage model |
 | `NPU_SENTRY_BIG` | `http://127.0.0.1:8080/v1` | optional escalation model |
 | `NPU_SENTRY_NOTIFY_MIN` | `2` | lowest severity that notifies |
+| `NPU_SENTRY_FLM_WAIT` | `60` | seconds triage waits for FLM to start answering before using rule severities only |
 | `NPU_SENTRY_CONTEXT` | generic | one-paragraph description of what is normal on your machine |
 
 Keep the API URLs on loopback to keep event data on this machine.

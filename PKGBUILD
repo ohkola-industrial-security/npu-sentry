@@ -1,6 +1,6 @@
 pkgname=npu-sentry
 pkgver=0.3.1
-pkgrel=4
+pkgrel=5
 pkgdesc='Local host security monitoring and FastFlowLM triage for AMD Ryzen AI'
 arch=('x86_64')
 url='https://github.com/ohkola-industrial-security/npu-sentry'

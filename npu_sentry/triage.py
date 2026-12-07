@@ -25,6 +25,9 @@ MODEL = os.environ.get("NPU_SENTRY_MODEL", "qwen3-it:4b")
 BIG = os.environ.get("NPU_SENTRY_BIG", "http://127.0.0.1:8080/v1")
 MAX_GROUPS = 40
 NOTIFY_MIN = int(os.environ.get("NPU_SENTRY_NOTIFY_MIN", "2"))
+# How long to wait for FLM to start answering (it takes a few seconds to load the model
+# after a boot or restart) before falling back to rule severities.
+FLM_WAIT = float(os.environ.get("NPU_SENTRY_FLM_WAIT", "60"))
 
 OWNER_CONTEXT = os.environ.get(
     "NPU_SENTRY_CONTEXT",
@@ -78,6 +81,19 @@ def model_context(group, limit=400):
                   if isinstance(detail, dict) and type(detail.get(key)) is int}
         return {"event": clean(group["summary"]), "detail": json.dumps(counts)}
     return {"event": clean(group["summary"]), "detail": clean(group["detail"] or "", limit)}
+
+
+def wait_for_flm(timeout=None, interval=2.0, sleep=time.sleep):
+    """Return True once FLM answers /models, False if it does not within `timeout`."""
+    deadline = time.monotonic() + (FLM_WAIT if timeout is None else timeout)
+    while True:
+        try:
+            urllib.request.urlopen(f"{FLM}/models", timeout=5).read()
+            return True
+        except Exception:
+            if time.monotonic() >= deadline:
+                return False
+            sleep(interval)
 
 
 def ask_npu(items):
@@ -198,11 +214,14 @@ def triage_events(c):
         return
     groups = group_events(rows)
     items, rest = groups[:MAX_GROUPS], groups[MAX_GROUPS:]
-    rated, summary, mode = {}, "", "npu"
+    rated, summary, mode, error = {}, "", "npu", None
     try:
+        if not wait_for_flm():
+            raise ConnectionError(f"FLM not answering at {FLM} after {FLM_WAIT:.0f}s")
         rated, summary = ask_npu(items)
     except Exception as ex:
         mode = f"rules-only ({type(ex).__name__})"
+        error = clean(str(getattr(ex, "reason", None) or ex), 200)
     alerts = []
     for i, g in enumerate(groups):
         model = rated.get(i) if i < len(items) else None
@@ -216,7 +235,7 @@ def triage_events(c):
         g["sev"], g["why"] = sev, why
         if sev >= NOTIFY_MIN:
             alerts.append(g)
-    log = {"ts": time.time(), "mode": mode, "events": len(rows), "groups": len(groups),
+    log = {"ts": time.time(), "mode": mode, "error": error, "events": len(rows), "groups": len(groups),
            "unrated_overflow": len(rest), "summary": summary,
            "alerts": [{"sev": a["sev"], "summary": a["summary"], "why": a["why"], "count": a["count"]}
                       for a in alerts]}
