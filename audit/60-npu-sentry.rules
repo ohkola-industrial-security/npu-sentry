@@ -1,0 +1,44 @@
+## npu-sentry audit rules — install to /etc/audit/rules.d/60-npu-sentry.rules
+## Every rule carries a key starting with npus_ ; npu-sentry only reads those events.
+## Load with: sudo augenrules --load   (audit-rules.service does this at boot)
+
+## --- execution from scratch directories (directory watches are recursive)
+-w /tmp -p x -k npus_exec_scratch
+-w /var/tmp -p x -k npus_exec_scratch
+-w /dev/shm -p x -k npus_exec_shm
+
+## --- accounts and privilege
+-w /etc/passwd -p wa -k npus_identity
+-w /etc/shadow -p wa -k npus_identity
+-w /etc/group -p wa -k npus_identity
+-w /etc/gshadow -p wa -k npus_identity
+-w /etc/sudoers -p wa -k npus_priv
+-w /etc/sudoers.d/ -p wa -k npus_priv
+-w /etc/pam.d/ -p wa -k npus_pam
+-w /etc/security/ -p wa -k npus_pam
+
+## --- persistence
+-w /etc/ld.so.preload -p wa -k npus_preload
+-w /etc/systemd/system/ -p wa -k npus_persist
+-w /etc/cron.d/ -p wa -k npus_persist
+-w /etc/crontab -p wa -k npus_persist
+-w /var/spool/cron/ -p wa -k npus_persist
+-w /etc/xdg/autostart/ -p wa -k npus_persist
+-w /etc/profile.d/ -p wa -k npus_persist
+-w /etc/udev/rules.d/ -p wa -k npus_persist
+-w /root/.ssh/ -p wa -k npus_ssh
+-w /etc/ssh/sshd_config -p wa -k npus_ssh
+-w /etc/ssh/sshd_config.d/ -p wa -k npus_ssh
+
+## --- kernel modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k npus_module
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k npus_module
+
+## --- process injection: ptrace attach / seize (0x10 = PTRACE_ATTACH, 0x4206 = PTRACE_SEIZE)
+-a always,exit -F arch=b64 -S ptrace -F a0=0x10 -k npus_ptrace
+-a always,exit -F arch=b64 -S ptrace -F a0=0x4206 -k npus_ptrace
+
+## --- tampering with auditing itself
+-w /etc/audit/ -p wa -k npus_audit_cfg
+-w /usr/bin/auditctl -p x -k npus_audit_tool
+-w /usr/bin/augenrules -p x -k npus_audit_tool

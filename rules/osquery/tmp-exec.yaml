@@ -1,0 +1,11 @@
+id: tmp-exec
+description: Process running from a scratch or download directory
+sql: >
+  SELECT pid, name, path, cmdline FROM processes
+  WHERE path LIKE '/tmp/%' OR path LIKE '/dev/shm/%' OR path LIKE '/var/tmp/%'
+     OR path LIKE '%/Downloads/%'
+severity: 3
+mode: new
+key: [path]
+summary: "{name} running from {path}"
+interval: 60

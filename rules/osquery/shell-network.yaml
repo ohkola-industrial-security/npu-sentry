@@ -1,0 +1,12 @@
+id: shell-network
+description: Shell process holding a network connection (reverse-shell pattern)
+sql: >
+  SELECT p.pid, p.name, p.cmdline, s.remote_address, s.remote_port
+  FROM processes p JOIN process_open_sockets s USING (pid)
+  WHERE p.name IN ('sh', 'bash', 'dash', 'zsh', 'ksh', 'fish')
+    AND s.remote_port != 0 AND s.family IN (2, 10)
+severity: 3
+mode: always
+key: [name, remote_address, remote_port]
+summary: "shell {name} (pid {pid}) is connected to {remote_address}:{remote_port}"
+interval: 60

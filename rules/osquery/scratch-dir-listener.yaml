@@ -1,0 +1,13 @@
+id: scratch-dir-listener
+description: Program in a scratch directory listening on a port
+sql: >
+  SELECT p.pid, p.name, p.path, l.address, l.port
+  FROM listening_ports l JOIN processes p USING (pid)
+  WHERE l.port != 0
+    AND (p.path LIKE '/tmp/%' OR p.path LIKE '/dev/shm/%' OR p.path LIKE '/var/tmp/%'
+         OR p.path LIKE '%/Downloads/%')
+severity: 3
+mode: always
+key: [path, port]
+summary: "{name} from {path} is listening on {address}:{port}"
+interval: 60

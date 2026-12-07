@@ -1,0 +1,11 @@
+id: systemd-unit-outside-packages
+description: systemd unit defined outside the package-managed directory
+sql: >
+  SELECT id, fragment_path, active_state FROM systemd_units
+  WHERE fragment_path != '' AND fragment_path NOT LIKE '/usr/lib/systemd/%'
+    AND fragment_path NOT LIKE '/run/%'
+severity: 2
+mode: new
+key: [id, fragment_path]
+summary: "systemd unit {id} defined in {fragment_path} ({active_state})"
+interval: 600

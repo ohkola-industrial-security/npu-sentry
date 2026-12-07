@@ -1,0 +1,9 @@
+id: ssh-authorized-keys
+description: SSH authorized key present for a local user
+sql: >
+  SELECT u.username, k.key_file, k.algorithm, k.key
+  FROM users u JOIN authorized_keys k USING (uid)
+severity: 3
+mode: new
+key: [username, key]
+summary: "new SSH authorized key ({algorithm}) for {username} in {key_file}"
