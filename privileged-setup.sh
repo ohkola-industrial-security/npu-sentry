@@ -43,7 +43,18 @@ run sudo setfacl -d -m "u:$user:r" /var/log/osquery
 [ -f /var/log/osquery/osqueryd.results.log ] \
   && run sudo setfacl -m "u:$user:r" /var/log/osquery/osqueryd.results.log
 run sudo systemctl enable osqueryd
-run sudo systemctl restart osqueryd
+missing="$(ldd /usr/bin/osqueryd 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
+if [ -n "$missing" ]; then
+  echo "WARNING: osqueryd cannot run: missing $missing"
+  echo "  This usually means a partial upgrade (package lists newer than the installed system)."
+  echo "  Run a full 'sudo pacman -Syu', then re-run this script. Continuing with auditd."
+  osquery_ok=0
+elif ! run sudo systemctl restart osqueryd; then
+  echo "WARNING: osqueryd failed to start (see: journalctl -u osqueryd -b). Continuing with auditd."
+  osquery_ok=0
+else
+  osquery_ok=1
+fi
 
 echo "== auditd"
 if ! ls /etc/audit/rules.d/*.rules >/dev/null 2>&1 || \
@@ -71,4 +82,5 @@ sleep 3
 for f in /var/log/audit/audit.log /var/log/osquery/osqueryd.results.log; do
   if [ -r "$f" ]; then echo "readable: $f"; else echo "NOT readable (yet): $f"; fi
 done
+[ "$osquery_ok" = 1 ] || echo "osqueryd: NOT running (see warning above)"
 echo "Done. Reboot (or fully log out) so the user services get unlimited memlock."
