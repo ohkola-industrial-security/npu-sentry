@@ -2,7 +2,7 @@
 Description=npu-sentry collectors (local host security events)
 
 [Service]
-WorkingDirectory=%h/src/npu-sentry
+WorkingDirectory=@REPO@
 ExecStart=/usr/bin/python3 -m npu_sentry collect --interval 30
 Restart=always
 RestartSec=10

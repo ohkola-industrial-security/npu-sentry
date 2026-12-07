@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# One-time privileged setup for npu-sentry (Arch Linux). Run as your normal user;
+# each root step is shown and run with sudo.
+#
+#  1. osquery: install, generate config from the rules, run osqueryd as root,
+#     give you read access to its results log (ACL).
+#  2. auditd: install npu-sentry's rules, make audit.log readable by a group you are in,
+#     enable auditd + audit-rules (loads /etc/audit/rules.d at boot).
+#  3. memlock: unlimited locked memory for the NPU runtime.
+#
+# Re-run after changing rules. Set AUDIT_GROUP to choose the audit log group (default: wheel).
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+group="${AUDIT_GROUP:-wheel}"
+user="$(id -un)"
+
+run() { printf '\n+ %s\n' "$*"; "$@"; }
+
+id -nG "$user" | tr ' ' '\n' | grep -qx "$group" \
+  || { echo "you are not in group '$group'; set AUDIT_GROUP"; exit 1; }
+
+echo "== osquery"
+run sudo pacman -S --needed --noconfirm osquery
+tmp="$(mktemp)"
+(cd "$here" && python3 -m npu_sentry osquery-config) > "$tmp"
+[ -f /etc/osquery/osquery.conf ] && [ ! -f /etc/osquery/osquery.conf.npu-sentry-orig ] \
+  && run sudo cp /etc/osquery/osquery.conf /etc/osquery/osquery.conf.npu-sentry-orig
+run sudo install -m 644 "$tmp" /etc/osquery/osquery.conf
+rm -f "$tmp"
+run sudo install -d -m 750 /var/log/osquery
+run sudo setfacl -m "u:$user:rx" /var/log/osquery
+run sudo setfacl -d -m "u:$user:r" /var/log/osquery
+[ -f /var/log/osquery/osqueryd.results.log ] \
+  && run sudo setfacl -m "u:$user:r" /var/log/osquery/osqueryd.results.log
+run sudo systemctl enable osqueryd
+run sudo systemctl restart osqueryd
+
+echo "== auditd"
+if ! ls /etc/audit/rules.d/*.rules >/dev/null 2>&1 || \
+   ! grep -qs -- '^-D' /etc/audit/rules.d/*.rules; then
+  run sudo install -m 640 /usr/share/audit-rules/10-base-config.rules /etc/audit/rules.d/
+fi
+run sudo install -m 640 "$here/audit/60-npu-sentry.rules" /etc/audit/rules.d/
+[ -f /etc/audit/auditd.conf.npu-sentry-orig ] \
+  || run sudo cp /etc/audit/auditd.conf /etc/audit/auditd.conf.npu-sentry-orig
+run sudo sed -i "s/^log_group = .*/log_group = $group/" /etc/audit/auditd.conf
+run sudo systemctl enable auditd audit-rules
+run sudo systemctl restart auditd
+run sudo augenrules --load
+[ -d /var/log/audit ] && run sudo chgrp -R "$group" /var/log/audit && run sudo chmod 750 /var/log/audit
+
+echo "== memlock (NPU)"
+run sudo install -d /etc/security/limits.d
+printf '*    soft    memlock    unlimited\n*    hard    memlock    unlimited\n' \
+  | run sudo tee /etc/security/limits.d/99-amdxdna.conf >/dev/null
+
+echo
+echo "== checks"
+sudo auditctl -l | grep -c npus_ | xargs echo "npu-sentry audit rules loaded:"
+sleep 3
+for f in /var/log/audit/audit.log /var/log/osquery/osqueryd.results.log; do
+  if [ -r "$f" ]; then echo "readable: $f"; else echo "NOT readable (yet): $f"; fi
+done
+echo "Done. Reboot (or fully log out) so the user services get unlimited memlock."

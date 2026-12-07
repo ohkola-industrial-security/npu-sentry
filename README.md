@@ -93,7 +93,8 @@ equivalent to passwordless root read access.
 ## Install
 
 ```
-./install.sh            # copies systemd/* to ~/.config/systemd/user and enables them
+./install.sh            # writes systemd/* to ~/.config/systemd/user (pointing at this checkout),
+                        # enables and restarts them; re-run after updating the code
 npu-sentry status:      python3 -m npu_sentry status [--hours 24]
 ```
 
@@ -126,9 +127,45 @@ NPU_SENTRY_STATE=/tmp/sentry-test python3 -m tests.inject_synthetic
 NPU_SENTRY_STATE=/tmp/sentry-test NPU_SENTRY_NOTIFY_MIN=9 python3 -m npu_sentry triage
 ```
 
-## Phase 2 (needs root)
+## auditd (v0.3)
 
-- auditd with a focused rule set (exec, persistence paths, sudo)
+`audit/60-npu-sentry.rules` adds kernel audit rules, each keyed `npus_*`. npu-sentry reads
+`/var/log/audit/audit.log` unprivileged (auditd's `log_group` is set to a group you are in),
+groups each event's records and emits one event per kernel event.
+
+| Key | Watches | Severity |
+|---|---|---|
+| `npus_exec_shm` | execution from /dev/shm | 3 |
+| `npus_exec_scratch` | execution from /tmp, /var/tmp | 2 |
+| `npus_priv` | /etc/sudoers, /etc/sudoers.d/ written | 3 |
+| `npus_pam` | /etc/pam.d/, /etc/security/ written | 3 |
+| `npus_preload` | /etc/ld.so.preload written | 3 |
+| `npus_ssh` | sshd_config(.d), /root/.ssh written | 3 |
+| `npus_audit_cfg` | /etc/audit/ written | 3 |
+| `npus_identity` | passwd, shadow, group, gshadow written | 2 |
+| `npus_persist` | systemd system units, cron, xdg autostart, profile.d, udev rules written | 2 |
+| `npus_ptrace` | ptrace attach / seize (process injection) | 2 |
+| `npus_audit_tool` | auditctl / augenrules executed | 2 |
+| `npus_module` | kernel module load / unload syscalls | 1 |
+
+Events caused by the expected tool (pacman writing /etc/passwd, systemctl writing units,
+udev loading modules, gdb/strace attaching) are lowered automatically. Removing an `npus_`
+audit rule raises a high alert; auditd stopping raises a medium one.
+
+## Privileged setup (osqueryd + auditd + memlock)
+
+```
+./privileged-setup.sh      # shows and runs each sudo step; re-run after changing rules
+./install.sh               # user services, running from this checkout
+```
+
+`privileged-setup.sh` installs osquery and writes its config from the rules, gives you
+read access to the osquery results log (ACL), installs the audit rules and sets
+`log_group`, enables `osqueryd`, `auditd` and `audit-rules`, and sets memlock to unlimited.
+It keeps the original `osquery.conf` and `auditd.conf` as `*.npu-sentry-orig`.
+
+## Not yet
+
 - systemd-resolved DNS query logging
 - Zeek on the Wi-Fi interface (official Docker image, host networking)
 

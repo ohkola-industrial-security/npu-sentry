@@ -413,8 +413,13 @@ def collect_osquery(c):
     osq.collect_osquery(c)
 
 
+def collect_audit(c):
+    from . import audit
+    audit.collect_audit(c)
+
+
 COLLECTORS = [collect_journal, collect_pacman, collect_listeners, collect_outbound,
-              collect_files, collect_usb, collect_wifi, collect_osquery]
+              collect_files, collect_usb, collect_wifi, collect_osquery, collect_audit]
 
 
 def once():
