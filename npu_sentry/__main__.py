@@ -22,6 +22,17 @@ def status(hours):
         health = store.kv_get(c, f"collector_health:{collector.__name__}", {})
         if health and not health["ok"]:
             print(f"  {health['error']}")
+    from . import ignore
+    rules, errors = ignore.load()
+    if rules or errors:
+        ignored = dict(c.execute("select verdict, count(*) from events where ts>? and "
+                                 "verdict like 'ignored (%' group by 1", (since,)).fetchall())
+        print(f"ignore rules ({ignore.PATH}):")
+        for r in rules:
+            n = ignored.get(f"ignored ({r['id']})", 0)
+            print(f"  {r['id']}: {r['path']}  ({n} ignored in {hours}h)")
+        for e in errors:
+            print(f"  ERROR {e}")
     print(f"\nby severity, last {hours}h:")
     for sev, n in c.execute("select coalesce(sev,-1), count(*) from events where ts>? group by 1 order by 1 desc",
                             (since,)):
