@@ -98,10 +98,16 @@ def encode_detail(detail):
 
 
 def add_event(c, source, kind, key, summary, detail=None, rule_sev=0):
+    from . import ignore
+    # Matched here, at collection time, while the program (and any FUSE mount a rule
+    # requires) still exists. Ignored events are kept for the record but never triaged.
+    rule = ignore.match(source, key, detail)
+    triaged, sev, verdict = (1, 0, f"ignored ({rule})") if rule else (0, None, None)
     c.execute(
-        "insert into events(ts,source,kind,key,summary,detail,rule_sev) values(?,?,?,?,?,?,?)",
+        "insert into events(ts,source,kind,key,summary,detail,rule_sev,triaged,sev,verdict) "
+        "values(?,?,?,?,?,?,?,?,?,?)",
         (time.time(), source, kind, key[:500], summary[:500],
-         encode_detail(detail), int(rule_sev)),
+         encode_detail(detail), int(rule_sev), triaged, sev, verdict),
     )
 
 

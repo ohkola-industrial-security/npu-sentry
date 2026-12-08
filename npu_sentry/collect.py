@@ -207,6 +207,7 @@ WATCH = [
     (str(HOME / ".profile"), 1),
     (str(HOME / ".zshrc"), 1),
     (str(HOME / ".config/environment.d/*"), 2),
+    (str(HOME / ".config/npu-sentry/*"), 3),  # ignore rules can hide activity
 ]
 
 # Content that turns a config change into a likely compromise. Scratch-directory paths only

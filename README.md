@@ -209,6 +209,27 @@ Re-run `./privileged-setup.sh` so osqueryd uses the packaged rules.
   `http://127.0.0.1:8080/v1`, high alerts can generate an investigation note.
   The package does not start a secondary server.
 
+### Ignore rules
+
+Known-good programs that keep tripping a detector, such as an AppImage (which always runs
+from a fresh `/tmp/.mount_*` directory), can be ignored in `~/.config/npu-sentry/ignore.yaml`:
+
+```yaml
+- id: haven-appimage
+  reason: Haven desktop app, run as an AppImage from a FUSE mount in /tmp
+  path: /tmp/.mount_Haven-*/*        # glob on the program or file path
+  fuse_source: Haven-*.AppImage      # optional: path must be inside a FUSE mount from this image
+  sources: [osquery, sockets]        # optional: only these collectors
+```
+
+An event is ignored only if every program or file path it names matches the rule, so a rule
+for one program cannot hide an event that also involves another. `fuse_source` makes the rule
+hold only for the real mount: a directory someone creates with the same name does not match.
+Ignored events are still stored, as info with the verdict `ignored (<id>)`; they are never sent
+to the model and never notify. `npu-sentry status` lists the rules, how many events each
+ignored, and any errors in the file. The file is watched: editing it raises a high alert.
+Changes apply at the next collection; nothing needs restarting.
+
 ### Configuration (environment variables)
 
 Set these with `systemctl --user edit npu-sentry-triage.service` (or `-collect`), e.g.
