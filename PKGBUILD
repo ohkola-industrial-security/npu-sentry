@@ -1,5 +1,5 @@
 pkgname=npu-sentry
-pkgver=0.3.3
+pkgver=0.3.4
 pkgrel=1
 pkgdesc='Local host security monitoring and FastFlowLM triage for AMD Ryzen AI'
 arch=('x86_64')

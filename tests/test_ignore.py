@@ -89,6 +89,60 @@ class IgnoreRules(unittest.TestCase):
         self.assertEqual(rows, [("k1", 1, 0, "ignored (haven-appimage)"), ("k2", 0, None, None)])
 
 
+TIMESHIFT = """
+- id: timeshift-scheduled
+  reason: Timeshift scheduled run
+  path: /tmp/timeshift-*/*
+  with: [/usr/bin/env, /lib64/ld-linux-*.so.*]
+  user: root
+  key: "npus_exec_scratch *"
+  sources: [auditd]
+"""
+TS_KEY = "npus_exec_scratch /usr/bin/env /lib64/ld-linux-x86-64.so.2"
+
+
+def audit(script, uid="root", extra=()):
+    return {"paths": [script, "/usr/bin/env", "/lib64/ld-linux-x86-64.so.2", *extra],
+            "exe": "/usr/bin/env", "uid": uid}
+
+
+class WithUserKey(IgnoreRules):
+    # inherits the Haven tests too: both rules must work side by side
+    def setUp(self):
+        super().setUp()
+        self.path.write_text(RULES + TIMESHIFT)
+
+    def test_matches_root_timeshift_script_with_helpers(self):
+        for script in ("/tmp/timeshift-JVGcKmQV/1796803200178235558",
+                       "/tmp/timeshift-3VFgQ1lT/1796-12-08_06-00-00/script.sh"):
+            self.assertEqual(ignore.match("auditd", TS_KEY, audit(script)),
+                             "timeshift-scheduled")
+
+    def test_non_root_other_key_or_extra_path_not_ignored(self):
+        script = "/tmp/timeshift-x/1"
+        self.assertIsNone(ignore.match("auditd", TS_KEY, audit(script, uid="iaking")))
+        self.assertIsNone(ignore.match("auditd", "npus_persist /etc/cron.d", audit(script)))
+        self.assertIsNone(ignore.match("auditd", TS_KEY, audit(script, extra=["/tmp/evil"])))
+
+    def test_helpers_alone_are_not_ignored(self):
+        # `with` paths only ride along; without a match on `path` nothing is ignored
+        d = {"paths": ["/tmp/evil", "/usr/bin/env"], "exe": "/usr/bin/env", "uid": "root"}
+        self.assertIsNone(ignore.match("auditd", TS_KEY, d))
+        d = {"paths": ["/usr/bin/env"], "exe": "/usr/bin/env", "uid": "root"}
+        self.assertIsNone(ignore.match("auditd", TS_KEY, d))
+
+    def test_catch_all_with_user_or_key_rejected(self):
+        self.path.write_text("""
+- {id: a, reason: r, path: /opt/x/*, with: ["/*"]}
+- {id: b, reason: r, path: /opt/x/*, key: "*"}
+- {id: c, reason: r, path: /opt/x/*, user: ""}
+- {id: d, reason: r, path: /opt/x/*, with: /usr/bin/env}
+""")
+        rules, errors = ignore.load()
+        self.assertEqual(rules, [])
+        self.assertEqual(len(errors), 4)
+
+
 class Mountinfo(unittest.TestCase):
     def test_in_fuse_mount_uses_longest_prefix(self):
         self.assertTrue(ignore._in_fuse_mount(APP, "Haven-*.AppImage", MOUNTS))

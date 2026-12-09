@@ -222,8 +222,22 @@ from a fresh `/tmp/.mount_*` directory), can be ignored in `~/.config/npu-sentry
   sources: [osquery, sockets]        # optional: only these collectors
 ```
 
-An event is ignored only if every program or file path it names matches the rule, so a rule
-for one program cannot hide an event that also involves another. `fuse_source` makes the rule
+An auditd exec event also names the interpreter and loader. `with` lists such helper
+paths, `user` limits a rule to one user, and `key` to one detector (glob on the event key):
+
+```yaml
+- id: timeshift-scheduled
+  reason: Timeshift's scheduled check runs a generated script from /tmp as root
+  path: /tmp/timeshift-*/*
+  with: [/usr/bin/env, /lib64/ld-linux-*.so.*]
+  user: root
+  key: "npus_exec_scratch *"
+  sources: [auditd]
+```
+
+An event is ignored only if at least one path matches `path` and every other path it names
+matches `path` or a `with` helper, so a rule for one program cannot hide an event that also
+involves another. Catch-all paths, keys and users are rejected. `fuse_source` makes the rule
 hold only for the real mount: a directory someone creates with the same name does not match.
 Ignored events are still stored, as info with the verdict `ignored (<id>)`; they are never sent
 to the model and never notify. `npu-sentry status` lists the rules, how many events each
