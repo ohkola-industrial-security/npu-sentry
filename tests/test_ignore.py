@@ -143,6 +143,88 @@ class WithUserKey(IgnoreRules):
         self.assertEqual(len(errors), 4)
 
 
+class GenericMatch(IgnoreRules):
+    def setUp(self):
+        super().setUp()
+        self.path.write_text(RULES + """
+- id: mdns-blocks
+  reason: mDNS multicast blocked by ufw is normal here
+  sources: [journal]
+  match:
+    kind: ufw
+    summary: "*DST=224.0.0.251*"
+- id: argv-shell
+  reason: argv index and list-of-globs
+  match:
+    detail.argv.1: [bash, sh]
+    detail.cwd: /tmp/timeshift-*
+""")
+
+    def test_matches_fields_without_any_path(self):
+        self.assertEqual(ignore.match("journal", "ufw block", {"src": "10.0.0.5"}, "ufw",
+                                      "UFW BLOCK SRC=10.0.0.5 DST=224.0.0.251 PROTO=UDP"),
+                         "mdns-blocks")
+        self.assertIsNone(ignore.match("journal", "ufw block", None, "ufw",
+                                       "UFW BLOCK DST=8.8.8.8"))
+        self.assertIsNone(ignore.match("auditd", "k", None, "ufw", "DST=224.0.0.251"))
+
+    def test_dotted_detail_paths_index_lists(self):
+        d = {"argv": ["/usr/bin/env", "bash", "/tmp/timeshift-x/1"], "cwd": "/tmp/timeshift-x"}
+        self.assertEqual(ignore.match("auditd", "k", d, "audit", "s"), "argv-shell")
+        d["argv"][1] = "python3"
+        self.assertIsNone(ignore.match("auditd", "k", d, "audit", "s"))
+        self.assertIsNone(ignore.match("auditd", "k", {"argv": ["x"]}, "audit", "s"))  # missing
+
+    def test_list_value_matches_any_element(self):
+        ev = {"source": "s", "kind": "k", "key": "k", "summary": "", "detail": {"peers": ["1.1.1.1", "9.9.9.9"]}}
+        self.assertEqual(ignore.field_values(ev, "detail.peers"), ["1.1.1.1", "9.9.9.9"])
+        self.assertTrue(ignore._field_matches(ev, "detail.peers", "9.9.*"))
+        self.assertEqual(ignore.field_values(ev, "detail.nope.x"), [])
+
+    def test_match_validation(self):
+        self.path.write_text("""
+- {id: a, reason: r, match: {summary: "*"}}
+- {id: b, reason: r, match: {bogus: x}}
+- {id: c, reason: r, match: {detail: x}}
+- {id: d, reason: r, match: {}}
+- {id: e, reason: r, sources: [journal]}
+- {id: f, reason: r, with: [/usr/bin/env], key: "k *"}
+- {id: g, reason: r, match: {detail.argv.0: [/usr/bin/env, "**"]}}
+- {id: ok, reason: r, match: {detail.row.name: haven-desktop}}
+""")
+        rules, errors = ignore.load()
+        self.assertEqual([r["id"] for r in rules], ["ok"])
+        self.assertEqual(len(errors), 7, errors)
+
+
+class Cli(unittest.TestCase):
+    def test_event_and_ignores_commands(self):
+        import contextlib
+        import io
+        from npu_sentry import __main__ as cli
+        c = store.connect()
+        self.addCleanup(c.close)
+        store.add_event(c, "auditd", "audit", "npus_exec_scratch /usr/bin/env", "exec from /tmp",
+                        {"argv": ["/usr/bin/env", "bash"], "uid": "root"}, rule_sev=3)
+        c.commit()
+        eid = c.execute("select max(id) from events").fetchone()[0]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.event_cmd(eid)
+        self.assertIn("detail.uid: root", out.getvalue())
+        self.assertIn('detail.argv: ["/usr/bin/env", "bash"]', out.getvalue())
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "ignore.yaml"
+            p.write_text("- {id: env-bash, reason: r, match: {detail.argv.1: bash}}\n")
+            out = io.StringIO()
+            with mock.patch.object(ignore, "PATH", p), \
+                    mock.patch.dict(ignore._cache, {"key": None, "rules": [], "errors": []}), \
+                    contextlib.redirect_stdout(out):
+                cli.ignores_cmd(1)
+        self.assertIn("env-bash: 1 events, 1 of them medium+", out.getvalue())
+        self.assertIn(f"#{eid} ", out.getvalue())
+
+
 class Mountinfo(unittest.TestCase):
     def test_in_fuse_mount_uses_longest_prefix(self):
         self.assertTrue(ignore._in_fuse_mount(APP, "Haven-*.AppImage", MOUNTS))

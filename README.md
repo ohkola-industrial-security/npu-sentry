@@ -211,8 +211,32 @@ Re-run `./privileged-setup.sh` so osqueryd uses the packaged rules.
 
 ### Ignore rules
 
-Known-good programs that keep tripping a detector, such as an AppImage (which always runs
-from a fresh `/tmp/.mount_*` directory), can be ignored in `~/.config/npu-sentry/ignore.yaml`:
+Known-good activity that keeps raising alerts is ignored with rules in
+`~/.config/npu-sentry/ignore.yaml`. It is plain config: edit it, and the next collection uses
+it, with no rebuild, reinstall or restart. The workflow:
+
+1. `npu-sentry status` lists alerts with their event IDs (`#3683`).
+2. `npu-sentry event 3683` prints every field of that event under the name a rule uses.
+3. Write a rule that matches those fields as narrowly as you can.
+4. `npu-sentry ignores` validates the file and replays the last week of stored events against
+   it, showing what each rule would hide, before you trust it.
+
+Any field of an event can be matched with `match:`. Every listed field must match its glob,
+and a list of globs matches if any of them does. Fields are `source`, `kind`, `key`, `summary`,
+and `detail.<name>`, with dots for nested values and numbers for list items (`detail.argv.1`).
+If a field holds a list, the glob matches when any element matches.
+
+```yaml
+- id: mdns-blocks
+  reason: ufw blocking mDNS multicast is normal on this network
+  sources: [journal]
+  match:
+    kind: ufw
+    summary: "*DST=224.0.0.251*"
+```
+
+Rules about programs or files should use `path`, which adds a stronger guarantee. For example,
+an AppImage always runs from a fresh `/tmp/.mount_*` directory:
 
 ```yaml
 - id: haven-appimage
@@ -237,7 +261,10 @@ paths, `user` limits a rule to one user, and `key` to one detector (glob on the 
 
 An event is ignored only if at least one path matches `path` and every other path it names
 matches `path` or a `with` helper, so a rule for one program cannot hide an event that also
-involves another. Catch-all paths, keys and users are rejected. `fuse_source` makes the rule
+involves another. A rule without `path` has no such guarantee, so keep its `match` narrow.
+A rule needs an `id`, a `reason`, and at least one of `path`, `key` or `match`. Catch-all
+globs (`*`) are rejected, as are unknown fields, so a typo can't silently widen a rule.
+`fuse_source` makes the rule
 hold only for the real mount: a directory someone creates with the same name does not match.
 Ignored events are still stored, as info with the verdict `ignored (<id>)`; they are never sent
 to the model and never notify. `npu-sentry status` lists the rules, how many events each
