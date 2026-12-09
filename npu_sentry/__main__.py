@@ -38,14 +38,80 @@ def status(hours):
                             (since,)):
         print(f"  {store.SEV_NAMES.get(sev, 'pending'):8} {n}")
     print(f"\nalerts (medium+), last {hours}h:")
-    rows = c.execute("select max(ts), sev, summary, verdict, count(*) from events "
+    rows = c.execute("select max(ts), sev, summary, verdict, count(*), max(id) from events "
                      "where ts>? and sev>=2 group by kind, key order by sev desc, max(ts) desc limit 30",
                      (since,)).fetchall()
-    for ts, sev, summary, verdict, n in rows:
-        print(f"  {fmt(ts)} [{store.SEV_NAMES[sev]}] {summary}" + (f" (x{n})" if n > 1 else ""))
+    for ts, sev, summary, verdict, n, eid in rows:
+        print(f"  {fmt(ts)} #{eid} [{store.SEV_NAMES[sev]}] {summary}" + (f" (x{n})" if n > 1 else ""))
         print(f"      why: {verdict}")
     if not rows:
         print("  none")
+
+
+def _flatten(value, prefix):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _flatten(v, f"{prefix}.{k}")
+    elif isinstance(value, list) and value and all(isinstance(v, (dict, list)) for v in value):
+        for i, v in enumerate(value):
+            yield from _flatten(v, f"{prefix}.{i}")
+    else:
+        yield prefix, value
+
+
+def event_cmd(event_id):
+    """Print an event's fields as the dotted names an ignore rule's match block uses."""
+    import json
+    c = store.connect()
+    row = c.execute("select id,ts,source,kind,key,summary,detail,rule_sev,sev,verdict "
+                    "from events where id=?", (event_id,)).fetchone()
+    if not row:
+        sys.exit(f"no event {event_id}")
+    eid, ts, source, kind, key, summary, detail, rule_sev, sev, verdict = row
+    print(f"event {eid}  {datetime.datetime.fromtimestamp(ts):%F %T}  rule severity {rule_sev}"
+          f"  -> {store.SEV_NAMES.get(sev, 'pending')}: {verdict or ''}\n")
+    print("fields for an ignore rule's `match:` (a list matches if any element does):")
+    detail = json.loads(detail) if detail else None
+    for name, value in [("source", source), ("kind", kind), ("key", key), ("summary", summary),
+                        *_flatten(detail, "detail")]:
+        if name == "detail" and value is None:
+            continue
+        print(f"  {name}: {json.dumps(value) if isinstance(value, (list, dict)) else value}")
+
+
+def ignores_cmd(hours):
+    """Check ignore.yaml and replay stored events against each rule."""
+    import json
+    from . import ignore
+    rules, errors = ignore.load()
+    print(f"{ignore.PATH}: {len(rules)} rule(s), {len(errors)} error(s)")
+    for e in errors:
+        print(f"  ERROR {e}")
+    if not rules:
+        return
+    c = store.connect()
+    since = time.time() - hours * 3600
+    events = c.execute("select id,source,kind,key,summary,detail,coalesce(sev,rule_sev) "
+                       "from events where ts>? order by id", (since,)).fetchall()
+    mounts = ignore._mounts()
+    print(f"\nreplaying {len(events)} events from the last {hours}h (first matching rule wins):")
+    hit = {r["id"]: [] for r in rules}
+    for eid, source, kind, key, summary, detail, sev in events:
+        ev = {"source": source, "kind": kind, "key": key, "summary": summary,
+              "detail": json.loads(detail) if detail else None}
+        for r in rules:
+            if ignore.rule_matches(r, ev, mounts):
+                hit[r["id"]].append((eid, sev, summary))
+                break
+    for r in rules:
+        h = hit[r["id"]]
+        alerts = [x for x in h if (x[1] or 0) >= 2]
+        print(f"\n  {r['id']}: {len(h)} events, {len(alerts)} of them medium+")
+        for eid, sev, summary in (alerts or h)[-3:]:
+            print(f"    #{eid} [{store.SEV_NAMES.get(sev, '?')}] {summary[:110]}")
+        if r.get("fuse_source"):
+            print("    (fuse_source checks mounts that exist now: events from a program that"
+                  " has exited won't match here, though they did when collected)")
 
 
 def rules_cmd(run_id):
@@ -83,6 +149,10 @@ def main():
     p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("rules", help="list osquery rules, or run one now")
     p.add_argument("--run", metavar="ID")
+    p = sub.add_parser("event", help="show an event's fields, for writing ignore rules")
+    p.add_argument("id", type=int)
+    p = sub.add_parser("ignores", help="check ignore.yaml and replay stored events against it")
+    p.add_argument("--hours", type=int, default=168)
     sub.add_parser("osquery-config",
                    help="print an osqueryd config built from the packaged rules (user rules excluded)")
     a = ap.parse_args()
@@ -94,6 +164,10 @@ def main():
         status(a.hours)
     elif a.cmd == "rules":
         rules_cmd(a.run)
+    elif a.cmd == "event":
+        event_cmd(a.id)
+    elif a.cmd == "ignores":
+        ignores_cmd(a.hours)
     elif a.cmd == "osquery-config":
         import json
         from . import osq
