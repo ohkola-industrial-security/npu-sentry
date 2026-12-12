@@ -45,9 +45,11 @@ class Escalate(unittest.TestCase):
     ALERTS = [{"summary": "a", "detail": "{}", "sev": 3, "kind": "file", "count": 1},
               {"summary": "b", "detail": "{}", "sev": 3, "kind": "osquery", "count": 1}]
 
-    def run_with_reply(self, content, finish="stop"):
-        reply = json.dumps({"choices": [{"finish_reason": finish,
-                                         "message": {"content": content}}]}).encode()
+    def run_with_reply(self, content, finish="stop", usage=None):
+        body = {"choices": [{"finish_reason": finish, "message": {"content": content}}]}
+        if usage is not None:
+            body["usage"] = usage
+        reply = json.dumps(body).encode()
 
         class R:
             def read(self_inner):
@@ -59,8 +61,12 @@ class Escalate(unittest.TestCase):
             def __exit__(self_inner, *exc):
                 return False
 
-        with mock.patch.object(triage.urllib.request, "urlopen", lambda *a, **k: R()):
-            return triage.escalate(self.ALERTS)
+        c = store.connect()
+        try:
+            with mock.patch.object(triage.urllib.request, "urlopen", lambda *a, **k: R()):
+                return triage.escalate(c, self.ALERTS)
+        finally:
+            c.close()
 
     def test_budget_large_enough_for_reasoning_models(self):
         self.assertGreaterEqual(triage.ESCALATE_MAX_TOKENS, 8192)
@@ -112,6 +118,51 @@ class RulesOnlyFallback(unittest.TestCase):
         with open(store.STATE / "triage.jsonl") as f:
             last = json.loads(f.readlines()[-1])
         self.assertIn("not answering", last["error"])
+
+
+class LlmUsage(unittest.TestCase):
+    def setUp(self):
+        self.c = store.connect()
+        self.c.execute("delete from llm_usage")
+        self.c.commit()
+
+    def tearDown(self):
+        self.c.close()
+
+    def _rows(self):
+        return self.c.execute(
+            "select model, endpoint, prompt_tokens, completion_tokens from llm_usage "
+            "order by id").fetchall()
+
+    def test_record_llm_usage_inserts_tokens(self):
+        store.record_llm_usage(self.c, "qwen3-it:4b", triage.FLM,
+                               {"prompt_tokens": 120, "completion_tokens": 45})
+        self.assertEqual(self._rows(), [("qwen3-it:4b", triage.FLM, 120, 45)])
+
+    def test_record_llm_usage_tolerates_missing_usage(self):
+        store.record_llm_usage(self.c, "m", "e", None)
+        self.assertEqual(self._rows(), [("m", "e", 0, 0)])
+
+    def test_ask_npu_records_usage(self):
+        reply = json.dumps({
+            "model": "qwen3-it:4b",
+            "usage": {"prompt_tokens": 200, "completion_tokens": 30},
+            "choices": [{"message": {"content": '{"items": [], "summary": "ok"}'}}],
+        }).encode()
+
+        class R:
+            def read(self_inner):
+                return reply
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        with mock.patch.object(triage.urllib.request, "urlopen", lambda *a, **k: R()):
+            triage.ask_npu(self.c, [])
+        self.assertEqual(self._rows(), [("qwen3-it:4b", triage.FLM, 200, 30)])
 
 
 if __name__ == "__main__":

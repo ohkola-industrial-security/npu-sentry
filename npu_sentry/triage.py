@@ -110,7 +110,7 @@ def wait_for_flm(timeout=None, interval=2.0, sleep=time.sleep):
             sleep(interval)
 
 
-def ask_npu(items):
+def ask_npu(c, items):
     payload = "\n".join(
         json.dumps({"id": i, "kind": g["kind"], "count": g["count"],
                     **model_context(g),
@@ -122,7 +122,9 @@ def ask_npu(items):
     req = urllib.request.Request(f"{FLM}/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=180) as r:
-        text = json.loads(r.read())["choices"][0]["message"]["content"] or ""
+        resp = json.loads(r.read())
+    store.record_llm_usage(c, resp.get("model") or MODEL, FLM, resp.get("usage"))
+    text = resp["choices"][0]["message"]["content"] or ""
     m = re.search(r"\{.*\}", text, re.S)
     data = json.loads(m.group(0)) if m else {}
     out = {}
@@ -150,7 +152,7 @@ def notify(alerts, summary):
                     f"NPU Sentry: {len(alerts)} alert(s)", body], timeout=10, check=True)
 
 
-def escalate(alerts):
+def escalate(c, alerts):
     """Optional deep-dive by the big iGPU model, only if it is already running."""
     try:
         urllib.request.urlopen(f"{BIG}/models", timeout=3).read()
@@ -174,7 +176,9 @@ def escalate(alerts):
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=900) as r:
-            choice = json.loads(r.read())["choices"][0]
+            resp = json.loads(r.read())
+        store.record_llm_usage(c, resp.get("model") or "default", BIG, resp.get("usage"))
+        choice = resp["choices"][0]
         text = choice["message"].get("content") or ""
         m = re.search(r"\[.*\]", text, re.S)  # tolerate code fences around the array
         ratings = json.loads(m.group(0)) if m else None
@@ -238,7 +242,7 @@ def triage_events(c):
     try:
         if not wait_for_flm():
             raise ConnectionError(f"FLM not answering at {FLM} after {FLM_WAIT:.0f}s")
-        rated, summary = ask_npu(items)
+        rated, summary = ask_npu(c, items)
     except Exception as ex:
         mode = f"rules-only ({type(ex).__name__})"
         error = clean(str(getattr(ex, "reason", None) or ex), 200)
@@ -270,7 +274,7 @@ def triage_events(c):
     c.commit()
     deliver_pending(c)
     if any(a["sev"] >= 3 for a in alerts):
-        path = escalate([a for a in alerts if a["sev"] >= 3])
+        path = escalate(c, [a for a in alerts if a["sev"] >= 3])
         if path:
             subprocess.run(["notify-send", "-a", "npu-sentry", "NPU Sentry: investigation note",
                             str(path)], timeout=10)

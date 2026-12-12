@@ -34,6 +34,15 @@ create table if not exists notification_queue(
   payload text not null
 );
 create table if not exists filehash(path text primary key, sha text, content text, ts real);
+create table if not exists llm_usage(
+  id integer primary key,
+  ts real not null,
+  model text not null,
+  endpoint text not null,
+  prompt_tokens integer not null default 0,
+  completion_tokens integer not null default 0
+);
+create index if not exists llm_usage_ts on llm_usage(ts);
 """
 
 # Severity scale used everywhere: 0 info, 1 low, 2 medium, 3 high.
@@ -80,6 +89,26 @@ def kv_get(c, k, default=None):
 def kv_set(c, k, v):
     c.execute("insert into kv(k,v) values(?,?) on conflict(k) do update set v=excluded.v",
               (k, json.dumps(v)))
+
+
+def record_llm_usage(c, model, endpoint, usage):
+    """Record token consumption from an OpenAI-style `usage` block.
+
+    Best effort: a missing or malformed `usage` records zeros, and any error is
+    swallowed so accounting never breaks triage. Rows feed the Omarchy agents
+    panel (via omarchy-agents-extra-usage) so npu-sentry's local-model spend is
+    visible alongside the subscriptions.
+    """
+    try:
+        usage = usage or {}
+        c.execute(
+            "insert into llm_usage(ts,model,endpoint,prompt_tokens,completion_tokens) "
+            "values(?,?,?,?,?)",
+            (time.time(), str(model)[:120], str(endpoint)[:200],
+             int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)))
+        c.commit()
+    except Exception:
+        pass
 
 
 def encode_detail(detail):
